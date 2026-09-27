@@ -9,7 +9,25 @@ static class FfmpegExtractor
 {
     public static string? FindExecutable()
     {
-        var path = Environment.GetEnvironmentVariable("PATH");
+        foreach (var target in new[]
+        {
+            EnvironmentVariableTarget.Process,
+            EnvironmentVariableTarget.User,
+            EnvironmentVariableTarget.Machine
+        })
+        {
+            var found = FindOnPath(Environment.GetEnvironmentVariable("PATH", target));
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindOnPath(string? path)
+    {
         if (string.IsNullOrWhiteSpace(path))
         {
             return null;
