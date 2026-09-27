@@ -7,6 +7,16 @@
         mc:Ignorable="d"
         Title="MainWindow" Height="450" Width="800">
     <Grid>
+        <Label Content="Upload Video" FontSize="16" HorizontalAlignment="Left" Margin="53,98,0,0" VerticalAlignment="Top" Height="35" VerticalContentAlignment="Center"/>
+        <TextBox Name="txtVideoPath" HorizontalAlignment="Left" Height="35" Margin="201,98,0,0" TextWrapping="Wrap" Text="mp4 file" VerticalAlignment="Top" Width="368" FontSize="16" VerticalContentAlignment="Center"/>
+        <Button Content="File" HorizontalAlignment="Left" Height="35" Margin="605,98,0,0" VerticalAlignment="Top" Width="107" FontSize="16" VerticalContentAlignment="Center" Click="Button_Click"/>
+        <Label Content="Language" FontSize="16" HorizontalAlignment="Left" Margin="53,166,0,0" VerticalAlignment="Top" Height="35" Width="110" VerticalContentAlignment="Center"/>
+        <ComboBox HorizontalAlignment="Left" Height="35" Margin="201,166,0,0" VerticalAlignment="Top" Width="368" SelectedIndex="0" FontSize="16" VerticalContentAlignment="Center">
+            <ComboBoxItem Content="English"/>
+            <ComboBoxItem Content="中文"/>
+            <ComboBoxItem Content="한국어"/>
+        </ComboBox>
+        <Button Name="btnCreateReport" Content="Create Report" FontSize="16" HorizontalAlignment="Left" Height="50" Margin="513,330,0,0" VerticalAlignment="Top" Width="145" VerticalContentAlignment="Center" Click="CreateReport_Click"/>
 
     </Grid>
 </Window>
