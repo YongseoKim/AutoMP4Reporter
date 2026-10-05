@@ -8,8 +8,55 @@
     <UseWPF>true</UseWPF>
   </PropertyGroup>
 
+  <Target Name="EnsureFfmpeg" BeforeTargets="Build">
+    <PropertyGroup>
+      <_FfmpegDir>$(MSBuildProjectDirectory)\.ffmpeg\</_FfmpegDir>
+      <_FfmpegExe>$(_FfmpegDir)ffmpeg.exe</_FfmpegExe>
+      <_FfmpegZip>$(_FfmpegDir)ffmpeg-win64-gpl.zip</_FfmpegZip>
+    </PropertyGroup>
+    <MakeDir Directories="$(_FfmpegDir)" Condition="!Exists('$(_FfmpegExe)')" />
+    <DownloadFile
+      Condition="!Exists('$(_FfmpegExe)')"
+      SourceUrl="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+      DestinationFolder="$(_FfmpegDir)"
+      DestinationFileName="ffmpeg-win64-gpl.zip"
+      Retries="3" />
+    <Unzip
+      Condition="!Exists('$(_FfmpegExe)')"
+      SourceFiles="$(_FfmpegZip)"
+      DestinationFolder="$(_FfmpegDir)extracted" />
+    <ItemGroup Condition="!Exists('$(_FfmpegExe)')">
+      <_ExtractedFfmpeg Include="$(_FfmpegDir)extracted\**\ffmpeg.exe" />
+    </ItemGroup>
+    <Error
+      Condition="!Exists('$(_FfmpegExe)') and '@(_ExtractedFfmpeg)' == ''"
+      Text="The ffmpeg archive did not contain ffmpeg.exe." />
+    <Copy
+      Condition="!Exists('$(_FfmpegExe)')"
+      SourceFiles="@(_ExtractedFfmpeg)"
+      DestinationFiles="$(_FfmpegExe)" />
+    <RemoveDir Directories="$(_FfmpegDir)extracted" Condition="Exists('$(_FfmpegExe)')" />
+    <Delete Files="$(_FfmpegZip)" Condition="Exists('$(_FfmpegExe)')" />
+  </Target>
+
+  <Target Name="CopyBundledFfmpeg" AfterTargets="Build;Publish">
+    <Copy
+      SourceFiles="$(MSBuildProjectDirectory)\.ffmpeg\ffmpeg.exe"
+      DestinationFolder="$(TargetDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(MSBuildProjectDirectory)\.ffmpeg\ffmpeg.exe') and '$(TargetDir)' != ''" />
+    <Copy
+      SourceFiles="$(MSBuildProjectDirectory)\.ffmpeg\ffmpeg.exe"
+      DestinationFolder="$(PublishDir)"
+      SkipUnchangedFiles="true"
+      Condition="Exists('$(MSBuildProjectDirectory)\.ffmpeg\ffmpeg.exe') and '$(PublishDir)' != ''" />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.30.0" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
   </ItemGroup>
 
 </Project>

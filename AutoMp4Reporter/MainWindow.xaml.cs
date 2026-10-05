@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -63,33 +63,71 @@ public partial class MainWindow : Window
         btnCreateReport.IsEnabled = false;
         try
         {
-            BlankDocx.Create(saveDialog.FileName);
-
+            ShowStatus("Extracting audio and keyframes...");
             var ffmpeg = FfmpegExtractor.FindExecutable();
             if (ffmpeg is null)
             {
-                MessageBox.Show(
-                    this,
-                    "Saved a blank report:\n" + saveDialog.FileName + "\n\nffmpeg was not found on PATH, so the wav file and keyframes were not created.",
-                    "Create Report",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
+                MessageBox.Show(this, "ffmpeg.exe was not found next to the application.", "Create Report", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
             var mediaDirectory = System.IO.Path.Combine(
                 System.IO.Path.GetDirectoryName(saveDialog.FileName)!,
                 System.IO.Path.GetFileNameWithoutExtension(saveDialog.FileName) + "_media");
+            var logPath = System.IO.Path.Combine(mediaDirectory, "progress.log");
+            void Log(string message)
+            {
+                ShowStatus(message);
+                try
+                {
+                    System.IO.File.AppendAllText(
+                        logPath,
+                        DateTime.Now.ToString("HH:mm:ss") + "  " + message.Replace("\r\n", " | ").Replace("\n", " | ") + Environment.NewLine);
+                }
+                catch (System.IO.IOException)
+                {
+                }
+            }
+
             var extracted = await FfmpegExtractor.ExtractAsync(ffmpeg, videoPath, mediaDirectory);
-            var detail = extracted.Success
-                ? "Audio:\n" + extracted.AudioPath + "\n\nKeyframes: " + extracted.KeyframeCount + "\n" + extracted.FramesDirectory
-                : extracted.Error;
+            if (!extracted.Success)
+            {
+                Log(extracted.Error);
+                MessageBox.Show(this, extracted.Error, "Create Report", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            Log("Audio and keyframes ready. Transcribing with Whisper...");
+            var lines = await WhisperTranscriber.TranscribeAsync(extracted.AudioPath, Log, CancellationToken.None);
+            txtTranscript.Text = FormatTranscript(lines);
+            if (lines.Count == 0)
+            {
+                MessageBox.Show(this, "Whisper did not return any speech.", "Create Report", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Log("Transcript ready. Writing the report on CPU...");
+            var language = (cboLanguage.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "English";
+            var written = await ReportWriter.WriteAsync(lines, language, Log, CancellationToken.None);
+            if (string.IsNullOrWhiteSpace(written.Body))
+            {
+                MessageBox.Show(this, "The report model did not return any text.\nSee:\n" + logPath, "Create Report", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            Log("Report ready. Choosing one frame...");
+            var image = await ClipRanker.ChooseAsync(extracted.FramesDirectory, written.Summary, Log, CancellationToken.None);
+            ReportDocx.Create(saveDialog.FileName, image, written.Body);
+            Log(image is null ? "Saved the report without an image." : "Saved the report with one image.");
+            txtTranscript.Text = FormatTranscript(lines);
             MessageBox.Show(
                 this,
-                "Saved a blank report:\n" + saveDialog.FileName + "\n\n" + detail,
+                (image is null ? "Saved the report without an image:\n" : "Saved the report with one image:\n") + saveDialog.FileName,
                 "Create Report",
                 MessageBoxButton.OK,
-                extracted.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+                MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
@@ -100,4 +138,17 @@ public partial class MainWindow : Window
             btnCreateReport.IsEnabled = true;
         }
     }
+
+    void ShowStatus(string message)
+    {
+        Dispatcher.Invoke(() => txtTranscript.Text = message);
+    }
+
+    static string FormatTranscript(IReadOnlyList<TranscriptLine> lines)
+    {
+        return string.Join(
+            Environment.NewLine,
+            lines.Select(line => $"{line.Start:hh\\:mm\\:ss} – {line.End:hh\\:mm\\:ss}  {line.Text}"));
+    }
+
 }

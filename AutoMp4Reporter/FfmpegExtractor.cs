@@ -9,6 +9,12 @@ static class FfmpegExtractor
 {
     public static string? FindExecutable()
     {
+        var bundled = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
+        if (File.Exists(bundled))
+        {
+            return bundled;
+        }
+
         foreach (var target in new[]
         {
             EnvironmentVariableTarget.Process,
@@ -90,6 +96,7 @@ static class FfmpegExtractor
         var startInfo = new ProcessStartInfo
         {
             FileName = ffmpegPath,
+            WorkingDirectory = Path.GetDirectoryName(ffmpegPath)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
