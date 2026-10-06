@@ -15,16 +15,7 @@ static class QwenClient
     {
         await LocalRuntime.EnsureQwenAsync(report, cancellationToken);
         var cli = await LocalRuntime.EnsureLlamaCliAsync(report, cancellationToken);
-        var prompt = Chat(userPrompt);
-        return await RunAsync(cli, prompt, maxTokens, cancellationToken);
-    }
-
-    static string Chat(string user)
-    {
-        return "<|im_start|>user\n"
-            + user.Trim()
-            + " /no_think<|im_end|>\n"
-            + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+        return await RunAsync(cli, userPrompt.Trim(), maxTokens, cancellationToken);
     }
 
     static async Task<string> RunAsync(
@@ -48,7 +39,9 @@ static class QwenClient
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(Context.ToString());
         startInfo.ArgumentList.Add("-ngl");
-        startInfo.ArgumentList.Add("0");
+        startInfo.ArgumentList.Add("all");
+        startInfo.ArgumentList.Add("--fit");
+        startInfo.ArgumentList.Add("off");
         startInfo.ArgumentList.Add("-t");
         startInfo.ArgumentList.Add(threads.ToString());
         startInfo.ArgumentList.Add("--temp");
@@ -57,8 +50,18 @@ static class QwenClient
         startInfo.ArgumentList.Add("20");
         startInfo.ArgumentList.Add("--top-p");
         startInfo.ArgumentList.Add("0.8");
-        startInfo.ArgumentList.Add("--presence-penalty");
-        startInfo.ArgumentList.Add("1.5");
+        startInfo.ArgumentList.Add("--min-p");
+        startInfo.ArgumentList.Add("0");
+        startInfo.ArgumentList.Add("--repeat-penalty");
+        startInfo.ArgumentList.Add("1.05");
+        startInfo.ArgumentList.Add("--no-escape");
+        startInfo.ArgumentList.Add("--single-turn");
+        startInfo.ArgumentList.Add("--simple-io");
+        startInfo.ArgumentList.Add("--no-display-prompt");
+        startInfo.ArgumentList.Add("--no-show-timings");
+        startInfo.ArgumentList.Add("--no-warmup");
+        startInfo.ArgumentList.Add("--reasoning");
+        startInfo.ArgumentList.Add("off");
         startInfo.ArgumentList.Add("-n");
         startInfo.ArgumentList.Add(maxTokens.ToString());
         startInfo.ArgumentList.Add("-p");
@@ -66,16 +69,6 @@ static class QwenClient
 
         using var process = new Process { StartInfo = startInfo };
         process.Start();
-        try
-        {
-            process.PriorityClass = ProcessPriorityClass.BelowNormal;
-        }
-        catch (InvalidOperationException)
-        {
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-        }
 
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -95,7 +88,7 @@ static class QwenClient
         {
             TryKill(process);
             var error = Trim(stderr);
-            throw new InvalidOperationException(error.Length == 0 ? "Qwen3-1.7B failed." : error);
+            throw new InvalidOperationException(error.Length == 0 ? "Qwen2.5-3B-Instruct failed." : error);
         }
 
         var answer = Clean(stdout, prompt);
@@ -106,7 +99,7 @@ static class QwenClient
 
         if (string.IsNullOrWhiteSpace(answer))
         {
-            throw new InvalidOperationException("Qwen3-1.7B returned an empty answer.");
+            throw new InvalidOperationException("Qwen2.5-3B-Instruct returned an empty answer.");
         }
 
         return answer;
@@ -149,16 +142,45 @@ static class QwenClient
             .Replace("<|im_end|>", "", StringComparison.Ordinal)
             .Replace("<|im_start|>", "", StringComparison.Ordinal)
             .Trim();
-        var lines = cleaned.Split('\n').Where(line => !IsLog(line));
+        var lines = cleaned.Split('\n').Where(line => !IsLog(line)).ToList();
+        var truncated = lines.FindLastIndex(line => line.Contains("(truncated)", StringComparison.OrdinalIgnoreCase));
+        if (truncated >= 0)
+        {
+            lines = lines[(truncated + 1)..];
+        }
+
         return string.Join("\n", lines).Trim();
     }
 
     static bool IsLog(string line)
     {
         var trimmed = line.Trim();
-        return trimmed.StartsWith("ggml_", StringComparison.OrdinalIgnoreCase)
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (trimmed.StartsWith('>')
+            || trimmed.StartsWith('/')
+            || trimmed.StartsWith("ggml_", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("llama_", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("main:", StringComparison.OrdinalIgnoreCase);
+            || trimmed.StartsWith("main:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("Loading model", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("Exiting", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("available commands", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("build ", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("build\t", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("model ", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("model\t", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ftype ", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ftype\t", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("modalities ", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("modalities\t", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return !trimmed.Any(char.IsLetterOrDigit);
     }
 
     static string Trim(string error)

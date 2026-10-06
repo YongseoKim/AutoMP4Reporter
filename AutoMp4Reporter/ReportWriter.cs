@@ -7,6 +7,7 @@ readonly record struct WrittenReport(string Summary, string Body);
 static class ReportWriter
 {
     const int TokenBudget = 1800;
+    const int ParagraphTokens = 320;
 
     public static async Task<WrittenReport> WriteAsync(
         IReadOnlyList<TranscriptLine> lines,
@@ -28,7 +29,7 @@ static class ReportWriter
                 report($"Summarizing transcript part {index + 1} of {chunks.Count}...");
                 notes.Add(await QwenClient.CompleteTextAsync(
                     CondensePrompt(chunks[index], language),
-                    320,
+                    ParagraphTokens,
                     report,
                     cancellationToken));
             }
@@ -36,9 +37,25 @@ static class ReportWriter
             source = string.Join("\n\n", notes);
         }
 
-        report("Writing the report...");
-        var answer = await QwenClient.CompleteTextAsync(Prompt(source, language), 768, report, cancellationToken);
-        return Parse(answer);
+        var count = Math.Clamp(Math.Max(chunks.Count, 3), 3, 6);
+        var paragraphs = new List<string>();
+        for (var index = 0; index < count; index++)
+        {
+            report($"Writing paragraph {index + 1} of {count}...");
+            var answer = await QwenClient.CompleteTextAsync(
+                ParagraphPrompt(source, language, index, count, paragraphs),
+                ParagraphTokens,
+                report,
+                cancellationToken);
+            var paragraph = ParagraphText(answer);
+            if (!string.IsNullOrWhiteSpace(paragraph))
+            {
+                paragraphs.Add(paragraph);
+            }
+        }
+
+        var reportText = string.Join("\n\n", paragraphs).Trim();
+        return new WrittenReport(reportText, reportText);
     }
 
     static string LanguageName(string reportLanguage) => reportLanguage switch
@@ -48,15 +65,27 @@ static class ReportWriter
         _ => "English"
     };
 
-    static string Prompt(string transcript, string language)
+    static string ParagraphPrompt(
+        string transcript,
+        string language,
+        int index,
+        int count,
+        IReadOnlyList<string> written)
     {
+        var focus = index switch
+        {
+            0 => "Open with what the video is about.",
+            _ when index == count - 1 => "Close with how the video ends. Do not repeat earlier paragraphs.",
+            _ => "Continue with the next events. Keep names and numbers. Do not repeat earlier paragraphs."
+        };
+        var prior = written.Count == 0 ? "(none)" : string.Join("\n\n", written);
         return $"""
-            Write a video report in {language} from the transcript below.
-            A reader will see one still image from the video, then this report under it.
-            Put the image hint on the first line and nothing else on that line:
-            SUMMARY: a short sentence describing the single scene that best represents the video
-            After that, write 3 to 6 paragraphs of plain prose. Keep names and numbers.
-            Do not use timestamps, markdown, or bullet lists.
+            Write paragraph {index + 1} of {count} of a video report in {language}.
+            {focus}
+            Write one paragraph of prose only. Stay within {ParagraphTokens} tokens.
+
+            Earlier paragraphs:
+            {prior}
 
             Transcript:
             {transcript}
@@ -135,34 +164,29 @@ static class ReportWriter
         return other * 2 + (ascii + 3) / 4;
     }
 
-    static WrittenReport Parse(string answer)
+    static string ParagraphText(string answer)
     {
-        string? summary = null;
-        var body = new List<string>();
+        var parts = new List<string>();
         foreach (var raw in answer.Replace("\r\n", "\n").Split('\n'))
         {
             var line = raw.Trim();
-            if (summary is null && TrySummary(line, out var hint))
+            if (line.Length == 0)
             {
-                summary = hint;
                 continue;
             }
 
-            body.Add(raw.TrimEnd());
+            if (TrySummary(line, out var hint))
+            {
+                line = hint;
+            }
+
+            if (line.Length > 0)
+            {
+                parts.Add(line);
+            }
         }
 
-        var text = string.Join("\n", body).Trim();
-        if (string.IsNullOrWhiteSpace(summary))
-        {
-            summary = FirstSentence(text);
-        }
-
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            text = summary;
-        }
-
-        return new WrittenReport(summary, text);
+        return string.Join(" ", parts).Trim();
     }
 
     static bool TrySummary(string line, out string summary)
@@ -178,22 +202,5 @@ static class ReportWriter
 
         summary = "";
         return false;
-    }
-
-    static string FirstSentence(string text)
-    {
-        var flat = text.Replace('\n', ' ').Trim();
-        if (flat.Length <= 180)
-        {
-            return flat;
-        }
-
-        var end = flat.IndexOfAny(['.', '。', '!', '?']);
-        if (end is > 20 and < 180)
-        {
-            return flat[..(end + 1)].Trim();
-        }
-
-        return flat[..180].Trim();
     }
 }

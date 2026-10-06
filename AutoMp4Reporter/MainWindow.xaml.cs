@@ -108,23 +108,21 @@ public partial class MainWindow : Window
 
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            Log("Transcript ready. Writing the report on CPU...");
+            Log("Transcript ready. Writing the report...");
             var language = (cboLanguage.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "English";
             var written = await ReportWriter.WriteAsync(lines, language, Log, CancellationToken.None);
-            if (string.IsNullOrWhiteSpace(written.Body))
+            if (string.IsNullOrWhiteSpace(written.Summary))
             {
                 MessageBox.Show(this, "The report model did not return any text.\nSee:\n" + logPath, "Create Report", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
-            Log("Report ready. Choosing one frame...");
-            var image = await ClipRanker.ChooseAsync(extracted.FramesDirectory, written.Summary, Log, CancellationToken.None);
-            ReportDocx.Create(saveDialog.FileName, image, written.Body);
-            Log(image is null ? "Saved the report without an image." : "Saved the report with one image.");
+            ReportDocx.Create(saveDialog.FileName, null, written.Summary);
+            Log("Saved the report.");
             txtTranscript.Text = FormatTranscript(lines);
             MessageBox.Show(
                 this,
-                (image is null ? "Saved the report without an image:\n" : "Saved the report with one image:\n") + saveDialog.FileName,
+                "Saved the report:\n" + saveDialog.FileName,
                 "Create Report",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);

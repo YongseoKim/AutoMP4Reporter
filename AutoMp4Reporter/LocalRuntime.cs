@@ -8,7 +8,7 @@ static class LocalRuntime
 {
     const string Release = "b11193";
     const string VulkanZipUrl = $"https://github.com/ggml-org/llama.cpp/releases/download/{Release}/llama-{Release}-bin-win-vulkan-x64.zip";
-    const string QwenUrl = "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf";
+    const string QwenUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf";
     const string ClipTextUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_quantized.onnx";
     const string ClipVisionUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx";
     const string ClipVocabUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/vocab.json";
@@ -25,7 +25,7 @@ static class LocalRuntime
 
     public static string WhisperModelPath => Path.Combine(Root, "ggml-large-v3.bin");
 
-    public static string QwenModelPath => Path.Combine(Root, "Qwen3-1.7B-Q4_K_M.gguf");
+    public static string QwenModelPath => Path.Combine(Root, "qwen2.5-3b-instruct-q4_k_m.gguf");
 
     public static string ClipDirectory => Path.Combine(Root, "clip");
 
@@ -64,7 +64,7 @@ static class LocalRuntime
             return;
         }
 
-        report("Downloading Qwen3-1.7B...");
+        report("Downloading Qwen2.5-3B-Instruct...");
         await DownloadAsync(QwenUrl, QwenModelPath, report, cancellationToken);
     }
 
