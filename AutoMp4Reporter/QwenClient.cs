@@ -1,34 +1,43 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 
 namespace AutoMp4Reporter;
 
-static class QwenClient
+sealed class QwenSession : IAsyncDisposable
 {
     const int Context = 4096;
+    readonly Process process;
+    readonly HttpClient http;
+    readonly StringBuilder log = new();
+    int disposed;
 
-    public static async Task<string> CompleteTextAsync(
-        string userPrompt,
-        int maxTokens,
-        Action<string> report,
-        CancellationToken cancellationToken)
+    QwenSession(Process process, HttpClient http)
+    {
+        this.process = process;
+        this.http = http;
+    }
+
+    public static async Task<QwenSession> StartAsync(Action<string> report, CancellationToken cancellationToken)
     {
         await LocalRuntime.EnsureQwenAsync(report, cancellationToken);
         var cli = await LocalRuntime.EnsureLlamaCliAsync(report, cancellationToken);
-        return await RunAsync(cli, userPrompt.Trim(), maxTokens, cancellationToken);
-    }
+        var server = Path.Combine(Path.GetDirectoryName(cli)!, "llama-server.exe");
+        if (!File.Exists(server))
+        {
+            throw new FileNotFoundException("llama-server.exe was not found next to llama-cli.exe.");
+        }
 
-    static async Task<string> RunAsync(
-        string cli,
-        string prompt,
-        int maxTokens,
-        CancellationToken cancellationToken)
-    {
+        var port = FreePort();
         var threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
         var startInfo = new ProcessStartInfo
         {
-            FileName = cli,
-            WorkingDirectory = Path.GetDirectoryName(cli)!,
+            FileName = server,
+            WorkingDirectory = Path.GetDirectoryName(server)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -36,77 +45,84 @@ static class QwenClient
         };
         startInfo.ArgumentList.Add("-m");
         startInfo.ArgumentList.Add(LocalRuntime.QwenModelPath);
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add(Context.ToString());
         startInfo.ArgumentList.Add("-ngl");
         startInfo.ArgumentList.Add("all");
         startInfo.ArgumentList.Add("--fit");
         startInfo.ArgumentList.Add("off");
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add(Context.ToString());
         startInfo.ArgumentList.Add("-t");
         startInfo.ArgumentList.Add(threads.ToString());
-        startInfo.ArgumentList.Add("--temp");
-        startInfo.ArgumentList.Add("0.7");
-        startInfo.ArgumentList.Add("--top-k");
-        startInfo.ArgumentList.Add("20");
-        startInfo.ArgumentList.Add("--top-p");
-        startInfo.ArgumentList.Add("0.8");
-        startInfo.ArgumentList.Add("--min-p");
-        startInfo.ArgumentList.Add("0");
-        startInfo.ArgumentList.Add("--repeat-penalty");
-        startInfo.ArgumentList.Add("1.05");
-        startInfo.ArgumentList.Add("--no-escape");
-        startInfo.ArgumentList.Add("--single-turn");
-        startInfo.ArgumentList.Add("--simple-io");
-        startInfo.ArgumentList.Add("--no-display-prompt");
-        startInfo.ArgumentList.Add("--no-show-timings");
+        startInfo.ArgumentList.Add("--host");
+        startInfo.ArgumentList.Add("127.0.0.1");
+        startInfo.ArgumentList.Add("--port");
+        startInfo.ArgumentList.Add(port.ToString());
         startInfo.ArgumentList.Add("--no-warmup");
         startInfo.ArgumentList.Add("--reasoning");
         startInfo.ArgumentList.Add("off");
-        startInfo.ArgumentList.Add("-n");
-        startInfo.ArgumentList.Add(maxTokens.ToString());
-        startInfo.ArgumentList.Add("-p");
-        startInfo.ArgumentList.Add(prompt);
 
-        using var process = new Process { StartInfo = startInfo };
+        report("Loading Qwen on the Arc GPU...");
+        var process = new Process { StartInfo = startInfo };
+        var session = new QwenSession(process, new HttpClient { Timeout = TimeSpan.FromMinutes(10) });
+        process.OutputDataReceived += (_, eventArgs) => session.AppendLog(eventArgs.Data);
+        process.ErrorDataReceived += (_, eventArgs) => session.AppendLog(eventArgs.Data);
         process.Start();
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
         try
         {
-            await process.WaitForExitAsync(cancellationToken);
+            await session.WaitUntilReadyAsync(port, cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch
         {
-            TryKill(process);
+            await session.DisposeAsync();
             throw;
         }
 
-        var stdout = (await stdoutTask).Trim();
-        var stderr = await stderrTask;
-        if (process.ExitCode != 0)
+        return session;
+    }
+
+    public async Task<string> CompleteAsync(string userPrompt, int maxTokens, CancellationToken cancellationToken)
+    {
+        if (process.HasExited)
         {
-            TryKill(process);
-            var error = Trim(stderr);
-            throw new InvalidOperationException(error.Length == 0 ? "Qwen2.5-3B-Instruct failed." : error);
+            throw new InvalidOperationException(Failure("Qwen stopped while the report was being written."));
         }
 
-        var answer = Clean(stdout, prompt);
-        if (string.IsNullOrWhiteSpace(answer))
+        var payload = JsonSerializer.Serialize(new
         {
-            answer = Clean(stderr, prompt);
+            messages = new[] { new { role = "user", content = userPrompt.Trim() } },
+            max_tokens = maxTokens,
+            temperature = 0.7,
+            top_k = 20,
+            top_p = 0.8,
+            min_p = 0.0,
+            repeat_penalty = 1.05
+        });
+        using var body = new StringContent(payload, Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync("v1/chat/completions", body, cancellationToken);
+        var json = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(Failure(json));
         }
 
+        var answer = ReadContent(json);
         if (string.IsNullOrWhiteSpace(answer))
         {
             throw new InvalidOperationException("Qwen2.5-3B-Instruct returned an empty answer.");
         }
 
-        return answer;
+        return answer.Trim();
     }
 
-    static void TryKill(Process process)
+    public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+        {
+            return;
+        }
+
         try
         {
             if (!process.HasExited)
@@ -120,72 +136,105 @@ static class QwenClient
         catch (System.ComponentModel.Win32Exception)
         {
         }
+
+        try
+        {
+            await process.WaitForExitAsync();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        process.Dispose();
+        http.Dispose();
     }
 
-    static string Clean(string text, string prompt)
+    async Task WaitUntilReadyAsync(int port, CancellationToken cancellationToken)
     {
-        var cleaned = text.Trim();
-        var marker = prompt.Trim();
-        var at = cleaned.IndexOf(marker, StringComparison.Ordinal);
-        if (at >= 0)
+        http.BaseAddress = new Uri("http://127.0.0.1:" + port + "/");
+        for (var attempt = 0; attempt < 180; attempt++)
         {
-            cleaned = cleaned[(at + marker.Length)..].Trim();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (process.HasExited)
+            {
+                throw new InvalidOperationException(Failure("Qwen failed to start on the GPU."));
+            }
+
+            try
+            {
+                using var response = await http.GetAsync("health", cancellationToken);
+                var text = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (response.IsSuccessStatusCode && text.Contains("ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+            catch (HttpRequestException)
+            {
+            }
+
+            await Task.Delay(500, cancellationToken);
         }
 
-        var endThink = cleaned.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
-        if (endThink >= 0)
-        {
-            cleaned = cleaned[(endThink + "</think>".Length)..].Trim();
-        }
-
-        cleaned = cleaned
-            .Replace("<|im_end|>", "", StringComparison.Ordinal)
-            .Replace("<|im_start|>", "", StringComparison.Ordinal)
-            .Trim();
-        var lines = cleaned.Split('\n').Where(line => !IsLog(line)).ToList();
-        var truncated = lines.FindLastIndex(line => line.Contains("(truncated)", StringComparison.OrdinalIgnoreCase));
-        if (truncated >= 0)
-        {
-            lines = lines[(truncated + 1)..];
-        }
-
-        return string.Join("\n", lines).Trim();
+        throw new InvalidOperationException(Failure("Qwen did not become ready on the GPU."));
     }
 
-    static bool IsLog(string line)
+    void AppendLog(string? line)
     {
-        var trimmed = line.Trim();
-        if (trimmed.Length == 0)
+        if (string.IsNullOrWhiteSpace(line))
         {
-            return false;
+            return;
         }
 
-        if (trimmed.StartsWith('>')
-            || trimmed.StartsWith('/')
-            || trimmed.StartsWith("ggml_", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("llama_", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("main:", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("Loading model", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("Exiting", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("available commands", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("build ", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("build\t", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("model ", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("model\t", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ftype ", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ftype\t", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("modalities ", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("modalities\t", StringComparison.OrdinalIgnoreCase))
+        lock (log)
         {
-            return true;
+            log.AppendLine(line);
+            if (log.Length > 6000)
+            {
+                log.Remove(0, log.Length - 4000);
+            }
         }
-
-        return !trimmed.Any(char.IsLetterOrDigit);
     }
 
-    static string Trim(string error)
+    string Failure(string message)
     {
-        var text = error.Trim();
-        return text.Length <= 800 ? text : text[^800..];
+        string detail;
+        lock (log)
+        {
+            detail = log.ToString().Trim();
+        }
+
+        if (detail.Length == 0)
+        {
+            return message;
+        }
+
+        var tail = detail.Length <= 800 ? detail : detail[^800..];
+        return message + Environment.NewLine + tail;
+    }
+
+    static string ReadContent(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var message = document.RootElement.GetProperty("choices")[0].GetProperty("message");
+        if (message.TryGetProperty("content", out var content))
+        {
+            var text = content.GetString();
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+        }
+
+        return "";
+    }
+
+    static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 }

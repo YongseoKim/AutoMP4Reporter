@@ -21,16 +21,16 @@ static class ReportWriter
             lines.Select(line => $"[{line.Start:hh\\:mm\\:ss}] {line.Text}"));
         var chunks = Chunks(formatted);
         var source = formatted;
+        await using var qwen = await QwenSession.StartAsync(report, cancellationToken);
         if (chunks.Count > 1)
         {
             var notes = new List<string>();
             for (var index = 0; index < chunks.Count; index++)
             {
                 report($"Summarizing transcript part {index + 1} of {chunks.Count}...");
-                notes.Add(await QwenClient.CompleteTextAsync(
+                notes.Add(await qwen.CompleteAsync(
                     CondensePrompt(chunks[index], language),
                     ParagraphTokens,
-                    report,
                     cancellationToken));
             }
 
@@ -42,10 +42,9 @@ static class ReportWriter
         for (var index = 0; index < count; index++)
         {
             report($"Writing paragraph {index + 1} of {count}...");
-            var answer = await QwenClient.CompleteTextAsync(
+            var answer = await qwen.CompleteAsync(
                 ParagraphPrompt(source, language, index, count, paragraphs),
                 ParagraphTokens,
-                report,
                 cancellationToken);
             var paragraph = ParagraphText(answer);
             if (!string.IsNullOrWhiteSpace(paragraph))

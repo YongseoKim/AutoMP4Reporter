@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 
 namespace AutoMp4Reporter;
@@ -77,19 +78,77 @@ static class FfmpegExtractor
             return new ExtractedMedia(false, audioPath, framesDirectory, 0, Trim(audio.Error));
         }
 
-        var frames = await RunAsync(
-            ffmpegPath,
-            "-y", "-i", videoPath,
-            "-an", "-vf", "fps=1/10,scale=1280:-1", "-frames:v", "30",
-            Path.Combine(framesDirectory, "frame_%04d.jpg"));
-        var keyframeCount = Directory.GetFiles(framesDirectory, "frame_*.jpg").Length;
-        if (frames.ExitCode != 0)
+        return new ExtractedMedia(true, audioPath, framesDirectory, 0, "");
+    }
+
+    public static async Task<IReadOnlyList<(string Path, double Seconds)>> SamplePreviewsAsync(
+        string ffmpegPath,
+        string videoPath,
+        string audioPath,
+        string mediaDirectory)
+    {
+        var framesDirectory = Path.Combine(mediaDirectory, "frames");
+        Directory.CreateDirectory(framesDirectory);
+        var samples = new List<(string Path, double Seconds)>();
+        foreach (var (seconds, index) in PreviewTimes(audioPath).Select((seconds, index) => (seconds, index)))
         {
-            return new ExtractedMedia(false, audioPath, framesDirectory, keyframeCount, Trim(frames.Error));
+            var path = Path.Combine(framesDirectory, "preview_" + index.ToString("00") + ".jpg");
+            var result = await RunAsync(
+                ffmpegPath,
+                "-y", "-ss", Stamp(seconds), "-i", videoPath,
+                "-frames:v", "1", "-an", "-vf", "scale=224:-2", "-q:v", "5",
+                path);
+            if (result.ExitCode == 0 && File.Exists(path))
+            {
+                samples.Add((path, seconds));
+            }
         }
 
-        return new ExtractedMedia(true, audioPath, framesDirectory, keyframeCount, "");
+        return samples;
     }
+
+    public static async Task<string?> CaptureCoverAsync(
+        string ffmpegPath,
+        string videoPath,
+        double seconds,
+        string mediaDirectory)
+    {
+        var path = Path.Combine(mediaDirectory, "frames", "cover.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var result = await RunAsync(
+            ffmpegPath,
+            "-y", "-ss", Stamp(seconds), "-i", videoPath,
+            "-frames:v", "1", "-an", "-vf", "scale=1280:-2", "-q:v", "2",
+            path);
+        return result.ExitCode == 0 && File.Exists(path) ? path : null;
+    }
+
+    static IEnumerable<double> PreviewTimes(string audioPath)
+    {
+        const int count = 8;
+        var duration = WavSeconds(audioPath);
+        if (duration <= 1)
+        {
+            yield return 0;
+            yield break;
+        }
+
+        var last = Math.Max(0, duration - 0.05);
+        for (var index = 0; index < count; index++)
+        {
+            var seconds = duration * (0.05 + 0.90 * index / (count - 1));
+            yield return Math.Min(seconds, last);
+        }
+    }
+
+    static double WavSeconds(string audioPath)
+    {
+        var length = new FileInfo(audioPath).Length;
+        var samples = Math.Max(0, length - 44) / 2;
+        return samples / 16000d;
+    }
+
+    static string Stamp(double seconds) => seconds.ToString("0.###", CultureInfo.InvariantCulture);
 
     private static async Task<(int ExitCode, string Error)> RunAsync(string ffmpegPath, params string[] args)
     {

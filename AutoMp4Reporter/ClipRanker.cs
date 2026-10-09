@@ -16,12 +16,11 @@ static class ClipRanker
     static ClipTokenizer? tokenizer;
 
     public static async Task<string?> ChooseAsync(
-        string framesDirectory,
+        IReadOnlyList<string> frames,
         string summary,
         Action<string> report,
         CancellationToken cancellationToken)
     {
-        var frames = FrameSelector.Usable(framesDirectory);
         if (frames.Count == 0)
         {
             return null;
@@ -29,15 +28,15 @@ static class ClipRanker
 
         if (frames.Count == 1 || string.IsNullOrWhiteSpace(summary))
         {
-            return Middle(frames);
+            return frames[frames.Count / 2];
         }
 
-        var prepared = new List<(string Path, float[] Pixels)>();
+        var prepared = new List<PreparedFrame>();
         foreach (var frame in frames)
         {
             try
             {
-                prepared.Add((frame, Preprocess(frame)));
+                prepared.Add(Preprocess(frame));
             }
             catch (IOException)
             {
@@ -52,14 +51,25 @@ static class ClipRanker
 
         if (prepared.Count == 0)
         {
-            return Middle(frames);
+            return frames[frames.Count / 2];
+        }
+
+        var visible = prepared.Where(frame => !frame.Dark).ToList();
+        if (visible.Count == 0)
+        {
+            visible = prepared;
+        }
+
+        if (visible.Count == 1)
+        {
+            return visible[0].Path;
         }
 
         try
         {
             report("Scoring frames with CLIP...");
             await LocalRuntime.EnsureClipAsync(report, cancellationToken);
-            var chosen = await Task.Run(() => Rank(prepared, summary), cancellationToken);
+            var chosen = await Task.Run(() => Rank(visible, summary), cancellationToken);
             report("Selected " + Path.GetFileName(chosen));
             return chosen;
         }
@@ -70,11 +80,11 @@ static class ClipRanker
         catch (Exception ex)
         {
             report("Could not score frames (" + ex.Message + "). Using a middle frame.");
-            return Middle(frames);
+            return visible[visible.Count / 2].Path;
         }
     }
 
-    static string Rank(List<(string Path, float[] Pixels)> frames, string summary)
+    static string Rank(List<PreparedFrame> frames, string summary)
     {
         lock (Gate)
         {
@@ -276,7 +286,7 @@ static class ClipRanker
         return scale == 0 ? 0 : (float)(dot / scale);
     }
 
-    static float[] Preprocess(string path)
+    static PreparedFrame Preprocess(string path)
     {
         var bitmap = new BitmapImage();
         bitmap.BeginInit();
@@ -302,18 +312,21 @@ static class ClipRanker
         target.CopyPixels(pixels, Size * 4, 0);
         var data = new float[3 * Size * Size];
         var plane = Size * Size;
+        long brightness = 0;
         for (var index = 0; index < plane; index++)
         {
-            var blue = pixels[index * 4] / 255f;
-            var green = pixels[index * 4 + 1] / 255f;
-            var red = pixels[index * 4 + 2] / 255f;
-            data[index] = (red - 0.48145466f) / 0.26862954f;
-            data[plane + index] = (green - 0.4578275f) / 0.26130258f;
-            data[2 * plane + index] = (blue - 0.40821073f) / 0.27577711f;
+            var blue = pixels[index * 4];
+            var green = pixels[index * 4 + 1];
+            var red = pixels[index * 4 + 2];
+            brightness += red + green + blue;
+            data[index] = (red / 255f - 0.48145466f) / 0.26862954f;
+            data[plane + index] = (green / 255f - 0.4578275f) / 0.26130258f;
+            data[2 * plane + index] = (blue / 255f - 0.40821073f) / 0.27577711f;
         }
 
-        return data;
+        var dark = brightness / (plane * 3d) < 18;
+        return new PreparedFrame(path, data, dark);
     }
-
-    static string Middle(IReadOnlyList<string> frames) => frames[frames.Count / 2];
 }
+
+readonly record struct PreparedFrame(string Path, float[] Pixels, bool Dark);
