@@ -82,16 +82,27 @@ sealed class QwenSession : IAsyncDisposable
         return session;
     }
 
-    public async Task<string> CompleteAsync(string userPrompt, int maxTokens, CancellationToken cancellationToken)
+    public async Task<string> CompleteAsync(
+        string userPrompt,
+        int maxTokens,
+        CancellationToken cancellationToken,
+        string? systemPrompt = null)
     {
         if (process.HasExited)
         {
             throw new InvalidOperationException(Failure("Qwen stopped while the report was being written."));
         }
 
+        var messages = new List<object>();
+        if (!string.IsNullOrWhiteSpace(systemPrompt))
+        {
+            messages.Add(new { role = "system", content = systemPrompt });
+        }
+
+        messages.Add(new { role = "user", content = userPrompt.Trim() });
         var payload = JsonSerializer.Serialize(new
         {
-            messages = new[] { new { role = "user", content = userPrompt.Trim() } },
+            messages,
             max_tokens = maxTokens,
             temperature = 0.7,
             top_k = 20,

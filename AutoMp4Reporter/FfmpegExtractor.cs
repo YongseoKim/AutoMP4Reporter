@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace AutoMp4Reporter;
 
@@ -59,6 +60,41 @@ static class FfmpegExtractor
         }
 
         return null;
+    }
+
+    public static async Task<double?> ProbeDurationAsync(string ffmpegPath, string videoPath)
+    {
+        var result = await RunAsync(ffmpegPath, "-hide_banner", "-i", videoPath);
+        var match = DurationPattern().Match(result.Error);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var hours = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+        var minutes = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+        var seconds = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+        return hours * 3600d + minutes * 60d + seconds;
+    }
+
+    public static int MaxParagraphs(double seconds)
+    {
+        if (seconds <= 120)
+        {
+            return 1;
+        }
+
+        if (seconds <= 300)
+        {
+            return 3;
+        }
+
+        if (seconds < 600)
+        {
+            return 5;
+        }
+
+        return 10;
     }
 
     public static async Task<ExtractedMedia> ExtractAsync(string ffmpegPath, string videoPath, string mediaDirectory)
@@ -123,6 +159,25 @@ static class FfmpegExtractor
         return result.ExitCode == 0 && File.Exists(path) ? path : null;
     }
 
+    public static bool TryPreviewSeconds(string audioPath, int index, out double seconds)
+    {
+        if (!File.Exists(audioPath))
+        {
+            seconds = 0;
+            return false;
+        }
+
+        var times = PreviewTimes(audioPath).ToList();
+        if (index < 0 || index >= times.Count)
+        {
+            seconds = 0;
+            return false;
+        }
+
+        seconds = times[index];
+        return true;
+    }
+
     static IEnumerable<double> PreviewTimes(string audioPath)
     {
         const int count = 8;
@@ -149,6 +204,8 @@ static class FfmpegExtractor
     }
 
     static string Stamp(double seconds) => seconds.ToString("0.###", CultureInfo.InvariantCulture);
+
+    static Regex DurationPattern() => new(@"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.CultureInvariant);
 
     private static async Task<(int ExitCode, string Error)> RunAsync(string ffmpegPath, params string[] args)
     {

@@ -3,22 +3,62 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:local="clr-namespace:AutoMp4Reporter"
         mc:Ignorable="d"
-        Title="MainWindow" Height="680" Width="800">
+        Title="Auto MP4 Reporter"
+        WindowState="Maximized"
+        WindowStartupLocation="CenterScreen"
+        Background="#EEF1F4"
+        FontFamily="Segoe UI"
+        MinWidth="1280"
+        MinHeight="640">
     <Grid>
-        <Label Content="Upload Video" FontSize="16" HorizontalAlignment="Left" Margin="53,98,0,0" VerticalAlignment="Top" Height="35" VerticalContentAlignment="Center"/>
-        <TextBox Name="txtVideoPath" HorizontalAlignment="Left" Height="35" Margin="201,98,0,0" TextWrapping="Wrap" Text="mp4 file" VerticalAlignment="Top" Width="368" FontSize="16" VerticalContentAlignment="Center"/>
-        <Button Content="File" HorizontalAlignment="Left" Height="35" Margin="605,98,0,0" VerticalAlignment="Top" Width="107" FontSize="16" VerticalContentAlignment="Center" Click="Button_Click"/>
-        <Label Content="Language" FontSize="16" HorizontalAlignment="Left" Margin="53,166,0,0" VerticalAlignment="Top" Height="35" Width="110" VerticalContentAlignment="Center"/>
-        <ComboBox Name="cboLanguage" HorizontalAlignment="Left" Height="35" Margin="201,166,0,0" VerticalAlignment="Top" Width="368" SelectedIndex="0" FontSize="16" VerticalContentAlignment="Center">
-            <ComboBoxItem Content="English"/>
-            <ComboBoxItem Content="中文"/>
-            <ComboBoxItem Content="한국어"/>
-        </ComboBox>
-        <Label Content="Transcript" FontSize="16" HorizontalAlignment="Left" Margin="53,220,0,0" VerticalAlignment="Top" Height="35" VerticalContentAlignment="Center"/>
-        <TextBox Name="txtTranscript" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalAlignment="Left" Height="300" Margin="201,220,0,0" VerticalAlignment="Top" Width="511" FontSize="14"/>
-        <Button Name="btnCreateReport" Content="Create Report" FontSize="16" HorizontalAlignment="Left" Height="50" Margin="513,550,0,0" VerticalAlignment="Top" Width="145" VerticalContentAlignment="Center" Click="CreateReport_Click"/>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="420"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
 
+        <Border Grid.Column="0" Background="White" BorderBrush="#E2E6EA" BorderThickness="0,0,1,0" Padding="28,32">
+            <DockPanel>
+                <Button Name="btnCreateReport" DockPanel.Dock="Bottom" Content="Create Report" FontSize="16" Height="48" Click="CreateReport_Click"/>
+                <TextBlock Name="txtStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,0,0,16" FontSize="14" Foreground="#4B5563" Text="Choose a video, then create the report."/>
+                <StackPanel>
+                    <TextBlock Text="Upload Video" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
+                    <Grid Margin="0,0,0,22">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox Name="txtVideoPath" Height="36" VerticalContentAlignment="Center" FontSize="14" Padding="8,0" Text="mp4 file"/>
+                        <Button Grid.Column="1" Content="File" Width="72" Height="36" Margin="8,0,0,0" FontSize="14" Click="Button_Click"/>
+                    </Grid>
+
+                    <TextBlock Text="Language" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
+                    <ComboBox Name="cboLanguage" Height="36" Margin="0,0,0,22" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
+                        <ComboBoxItem Content="English"/>
+                        <ComboBoxItem Content="中文"/>
+                        <ComboBoxItem Content="한국어"/>
+                    </ComboBox>
+
+                    <TextBlock Text="Paragraphs" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
+                    <ComboBox Name="cboParagraphs" Height="36" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
+                        <ComboBoxItem Content="1"/>
+                    </ComboBox>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Column="1" Background="#E6E9EE">
+            <TextBlock Name="txtPlaceholder" Text="The report preview will appear here." HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="48" FontSize="18" Foreground="#6B7280"/>
+            <ScrollViewer Name="previewScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <Grid Width="{Binding ViewportWidth, ElementName=previewScroll}" Margin="0,28,0,0">
+                    <Border Background="White" Width="760" HorizontalAlignment="Center" MinHeight="1056" Padding="72,64" Margin="0,0,0,28">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="28" ShadowDepth="2" Opacity="0.16" Color="#000000"/>
+                        </Border.Effect>
+                        <StackPanel Name="previewContent"/>
+                    </Border>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
     </Grid>
 </Window>

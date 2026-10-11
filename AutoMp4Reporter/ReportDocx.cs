@@ -8,8 +8,77 @@ using DocumentFormat.OpenXml.Wordprocessing;
 
 namespace AutoMp4Reporter;
 
+readonly record struct DocxView(byte[]? Image, IReadOnlyList<string> Paragraphs);
+
 static class ReportDocx
 {
+    public static DocxView Read(string path)
+    {
+        using var document = WordprocessingDocument.Open(path, false);
+        var main = document.MainDocumentPart;
+        var body = main?.Document?.Body;
+        if (main is null || body is null)
+        {
+            return new DocxView(null, []);
+        }
+
+        byte[]? image = null;
+        var imagePart = main.ImageParts.FirstOrDefault();
+        if (imagePart is not null)
+        {
+            using var stream = imagePart.GetStream();
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            image = memory.ToArray();
+        }
+
+        var paragraphs = body
+            .Elements<Paragraph>()
+            .Select(paragraph => paragraph.InnerText.Trim())
+            .Where(text => text.Length > 0)
+            .ToList();
+        return new DocxView(image, paragraphs);
+    }
+
+    public static void ReplaceImage(string path, string imagePath)
+    {
+        var view = Read(path);
+        Create(path, imagePath, string.Join("\n\n", view.Paragraphs));
+    }
+
+    public static void ReplaceParagraphs(string path, IReadOnlyList<string> paragraphs)
+    {
+        using var document = WordprocessingDocument.Open(path, true);
+        var body = document.MainDocumentPart?.Document?.Body;
+        if (body is null)
+        {
+            return;
+        }
+
+        foreach (var paragraph in body.Elements<Paragraph>().ToList())
+        {
+            if (paragraph.Descendants<Drawing>().Any() || string.IsNullOrWhiteSpace(paragraph.InnerText))
+            {
+                continue;
+            }
+
+            paragraph.Remove();
+        }
+
+        foreach (var text in paragraphs)
+        {
+            var line = text.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            body.Append(new Paragraph(new Run(new Text(Sanitize(line)) { Space = SpaceProcessingModeValues.Preserve })));
+        }
+
+        document.MainDocumentPart!.Document!.Save();
+    }
+
     public static void Create(string path, string? imagePath, string report)
     {
         using var document = WordprocessingDocument.Create(path, WordprocessingDocumentType.Document);

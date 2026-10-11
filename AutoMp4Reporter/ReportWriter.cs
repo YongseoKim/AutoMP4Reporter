@@ -12,10 +12,12 @@ static class ReportWriter
     public static async Task<WrittenReport> WriteAsync(
         IReadOnlyList<TranscriptLine> lines,
         string reportLanguage,
+        int paragraphCount,
         Action<string> report,
         CancellationToken cancellationToken)
     {
         var language = LanguageName(reportLanguage);
+        var languageRule = LanguageRule(language);
         var formatted = string.Join(
             "\n",
             lines.Select(line => $"[{line.Start:hh\\:mm\\:ss}] {line.Text}"));
@@ -31,13 +33,14 @@ static class ReportWriter
                 notes.Add(await qwen.CompleteAsync(
                     CondensePrompt(chunks[index], language),
                     ParagraphTokens,
-                    cancellationToken));
+                    cancellationToken,
+                    languageRule));
             }
 
             source = string.Join("\n\n", notes);
         }
 
-        var count = Math.Clamp(Math.Max(chunks.Count, 3), 3, 6);
+        var count = Math.Clamp(paragraphCount, 1, 10);
         var paragraphs = new List<string>();
         for (var index = 0; index < count; index++)
         {
@@ -45,7 +48,8 @@ static class ReportWriter
             var answer = await qwen.CompleteAsync(
                 ParagraphPrompt(source, language, index, count, paragraphs),
                 ParagraphTokens,
-                cancellationToken);
+                cancellationToken,
+                languageRule);
             var paragraph = ParagraphText(answer);
             if (!string.IsNullOrWhiteSpace(paragraph))
             {
@@ -64,6 +68,13 @@ static class ReportWriter
         _ => "English"
     };
 
+    static string LanguageRule(string language) => language switch
+    {
+        "Chinese" => "你必须只用简体中文回答。字幕是英文也要写成简体中文。不要输出英文句子。",
+        "Korean" => "반드시 한국어로만 답하세요. 원문이 영어여도 한국어로 쓰세요. 영어 문장을 출력하지 마세요.",
+        _ => "Reply in English only."
+    };
+
     static string ParagraphPrompt(
         string transcript,
         string language,
@@ -71,15 +82,18 @@ static class ReportWriter
         int count,
         IReadOnlyList<string> written)
     {
-        var focus = index switch
-        {
-            0 => "Open with what the video is about.",
-            _ when index == count - 1 => "Close with how the video ends. Do not repeat earlier paragraphs.",
-            _ => "Continue with the next events. Keep names and numbers. Do not repeat earlier paragraphs."
-        };
+        var focus = count == 1
+            ? "Cover the video from start to end in this single paragraph."
+            : index switch
+            {
+                0 => "Open with what the video is about.",
+                _ when index == count - 1 => "Close with how the video ends. Do not repeat earlier paragraphs.",
+                _ => "Continue with the next events. Keep names and numbers. Do not repeat earlier paragraphs."
+            };
         var prior = written.Count == 0 ? "(none)" : string.Join("\n\n", written);
         return $"""
             Write paragraph {index + 1} of {count} of a video report in {language}.
+            The transcript language does not matter. The paragraph itself must be in {language}.
             {focus}
             Write one paragraph of prose only. Stay within {ParagraphTokens} tokens.
 
@@ -95,6 +109,7 @@ static class ReportWriter
     {
         return $"""
             Summarize this transcript excerpt in {language} as faithful notes.
+            The excerpt language does not matter. The notes themselves must be in {language}.
             Keep the order of topics, names, and numbers.
             Write at most 120 words of plain prose.
 
