@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace AutoMp4Reporter;
 
 readonly record struct ExtractedMedia(bool Success, string AudioPath, string FramesDirectory, int KeyframeCount, string Error);
+
+readonly record struct VideoProbe(double DurationSeconds, int Width, int Height, bool HasAudio);
 
 static class FfmpegExtractor
 {
@@ -64,17 +67,320 @@ static class FfmpegExtractor
 
     public static async Task<double?> ProbeDurationAsync(string ffmpegPath, string videoPath)
     {
+        var probe = await ProbeAsync(ffmpegPath, videoPath);
+        return probe.DurationSeconds > 0 ? probe.DurationSeconds : null;
+    }
+
+    public static async Task<VideoProbe> ProbeAsync(string ffmpegPath, string videoPath)
+    {
         var result = await RunAsync(ffmpegPath, "-hide_banner", "-i", videoPath);
+        var duration = 0d;
         var match = DurationPattern().Match(result.Error);
-        if (!match.Success)
+        if (match.Success)
         {
-            return null;
+            var hours = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+            var minutes = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+            var seconds = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+            duration = hours * 3600d + minutes * 60d + seconds;
         }
 
-        var hours = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-        var minutes = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-        var seconds = double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
-        return hours * 3600d + minutes * 60d + seconds;
+        var width = 1280;
+        var height = 720;
+        var hasAudio = false;
+        foreach (var line in result.Error.Split('\n'))
+        {
+            if (line.Contains("Audio:", StringComparison.Ordinal))
+            {
+                hasAudio = true;
+            }
+
+            if (!line.Contains("Video:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var size = SizePattern().Match(line);
+            if (!size.Success)
+            {
+                continue;
+            }
+
+            width = int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture);
+            height = int.Parse(size.Groups[2].Value, CultureInfo.InvariantCulture);
+        }
+
+        return new VideoProbe(duration, width, height, hasAudio);
+    }
+
+    public static async Task<(bool Success, string Error)> CutKeepRangesAsync(
+        string ffmpegPath,
+        string videoPath,
+        IReadOnlyList<KeepRange> keeps,
+        string outputPath,
+        bool hasAudio,
+        double expectedSeconds,
+        Action<string> report)
+    {
+        if (keeps.Count == 0)
+        {
+            return (false, "There were no keep ranges to cut.");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
+        var filter = BuildKeepFilter(keeps, hasAudio);
+        var lastPercent = 0;
+        var args = new List<string>
+        {
+            "-hide_banner", "-y",
+            "-i", videoPath,
+            "-filter_complex", filter,
+            "-map", "[v]"
+        };
+        if (hasAudio)
+        {
+            args.Add("-map");
+            args.Add("[a]");
+            args.Add("-c:a");
+            args.Add("aac");
+            args.Add("-b:a");
+            args.Add("160k");
+        }
+
+        args.AddRange(
+        [
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-progress", "pipe:1",
+            "-nostats",
+            outputPath
+        ]);
+
+        report(keeps.Count == 1
+            ? "Cutting 1 keep range..."
+            : "Cutting and joining " + keeps.Count + " keep ranges...");
+        var result = await RunProgressAsync(
+            ffmpegPath,
+            line =>
+            {
+                if (!TryProgressSeconds(line, out var seconds) || expectedSeconds <= 0)
+                {
+                    return;
+                }
+
+                var percent = (int)Math.Clamp(seconds / expectedSeconds * 100, 0, 99);
+                if (percent < 5 || percent < lastPercent + 5)
+                {
+                    return;
+                }
+
+                lastPercent = percent;
+                report($"Cutting keep clips... {percent}%");
+            },
+            args.ToArray());
+
+        if (result.ExitCode == 0 && File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+        {
+            return (true, "");
+        }
+
+        try
+        {
+            if (File.Exists(outputPath))
+            {
+                File.Delete(outputPath);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        var error = result.Error.Trim();
+        if (error.Length == 0)
+        {
+            error = "ffmpeg could not cut the keep ranges.";
+        }
+        else if (error.Length > 800)
+        {
+            error = error[^800..];
+        }
+
+        return (false, error);
+    }
+
+    static string BuildKeepFilter(IReadOnlyList<KeepRange> keeps, bool hasAudio)
+    {
+        var filter = new StringBuilder();
+        var concat = new StringBuilder();
+        for (var index = 0; index < keeps.Count; index++)
+        {
+            var start = Math.Max(0, keeps[index].Start.TotalSeconds);
+            var end = Math.Max(start + 0.05, keeps[index].End.TotalSeconds);
+            var startText = Stamp(start);
+            var endText = Stamp(end);
+            filter.Append(CultureInfo.InvariantCulture, $"[0:v]trim=start={startText}:end={endText},setpts=PTS-STARTPTS[v{index}];");
+            concat.Append(CultureInfo.InvariantCulture, $"[v{index}]");
+            if (hasAudio)
+            {
+                filter.Append(CultureInfo.InvariantCulture, $"[0:a]atrim=start={startText}:end={endText},asetpts=PTS-STARTPTS[a{index}];");
+                concat.Append(CultureInfo.InvariantCulture, $"[a{index}]");
+            }
+        }
+
+        if (hasAudio)
+        {
+            concat.Append(CultureInfo.InvariantCulture, $"concat=n={keeps.Count}:v=1:a=1[v][a]");
+        }
+        else
+        {
+            concat.Append(CultureInfo.InvariantCulture, $"concat=n={keeps.Count}:v=1:a=0[v]");
+        }
+
+        filter.Append(concat);
+        return filter.ToString();
+    }
+
+    public static int MaxEditScenes(double seconds)
+    {
+        if (seconds <= 0)
+        {
+            return 4;
+        }
+
+        return Math.Clamp((int)Math.Round(seconds / 10d), 4, 48);
+    }
+
+    public static async Task<IReadOnlyList<double>> DetectScenesAsync(string ffmpegPath, string videoPath)
+    {
+        var result = await RunAsync(
+            ffmpegPath,
+            "-hide_banner",
+            "-i", videoPath,
+            "-an",
+            "-vf", "scale=256:-2,select='gt(scene,0.40)',showinfo",
+            "-f", "null", "-");
+        var times = new List<double>();
+        foreach (Match match in PtsTimePattern().Matches(result.Error))
+        {
+            if (double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+            {
+                times.Add(seconds);
+            }
+        }
+
+        times.Sort();
+        return times;
+    }
+
+    public static async Task<(bool Success, string Error)> BurnSubtitlesAsync(
+        string ffmpegPath,
+        string videoPath,
+        string assPath,
+        string fontsDirectory,
+        string outputPath,
+        double durationSeconds,
+        Action<string> report)
+    {
+        var ass = EscapeFilterPath(assPath);
+        var filter = Directory.Exists(fontsDirectory)
+            ? $"subtitles='{ass}':fontsdir='{EscapeFilterPath(fontsDirectory)}'"
+            : $"subtitles='{ass}'";
+        var lastPercent = 0;
+        var result = await RunProgressAsync(
+            ffmpegPath,
+            line =>
+            {
+                if (!TryProgressSeconds(line, out var seconds) || durationSeconds <= 0)
+                {
+                    return;
+                }
+
+                var percent = (int)Math.Clamp(seconds / durationSeconds * 100, 0, 99);
+                if (percent < 5 || percent < lastPercent + 5)
+                {
+                    return;
+                }
+
+                lastPercent = percent;
+                report($"Burning subtitles... {percent}%");
+            },
+            "-hide_banner", "-y",
+            "-i", videoPath,
+            "-map", "0:v:0",
+            "-map", "0:a?",
+            "-vf", filter,
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "160k",
+            "-movflags", "+faststart",
+            "-progress", "pipe:1",
+            "-nostats",
+            outputPath);
+        if (result.ExitCode == 0 && File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+        {
+            return (true, "");
+        }
+
+        try
+        {
+            if (File.Exists(outputPath))
+            {
+                File.Delete(outputPath);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        var error = result.Error.Trim();
+        if (error.Length == 0)
+        {
+            error = "ffmpeg could not burn the subtitles.";
+        }
+        else if (error.Length > 800)
+        {
+            error = error[^800..];
+        }
+
+        return (false, error);
+    }
+
+    static string EscapeFilterPath(string path)
+    {
+        return Path.GetFullPath(path).Replace('\\', '/').Replace(":", @"\:").Replace("'", @"'\''");
+    }
+
+    static bool TryProgressSeconds(string line, out double seconds)
+    {
+        const string prefix = "out_time=";
+        if (!line.StartsWith(prefix, StringComparison.Ordinal)
+            || line.StartsWith("out_time_ms=", StringComparison.Ordinal)
+            || line.StartsWith("out_time_us=", StringComparison.Ordinal))
+        {
+            seconds = 0;
+            return false;
+        }
+
+        var value = line[prefix.Length..].Trim();
+        if (!TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var time))
+        {
+            seconds = 0;
+            return false;
+        }
+
+        seconds = time.TotalSeconds;
+        return true;
     }
 
     public static int MaxParagraphs(double seconds)
@@ -121,12 +427,24 @@ static class FfmpegExtractor
         string ffmpegPath,
         string videoPath,
         string audioPath,
-        string mediaDirectory)
+        string mediaDirectory,
+        int count = 8)
     {
         var framesDirectory = Path.Combine(mediaDirectory, "frames");
         Directory.CreateDirectory(framesDirectory);
+        foreach (var leftover in Directory.GetFiles(framesDirectory, "preview_*.jpg"))
+        {
+            try
+            {
+                File.Delete(leftover);
+            }
+            catch (IOException)
+            {
+            }
+        }
+
         var samples = new List<(string Path, double Seconds)>();
-        foreach (var (seconds, index) in PreviewTimes(audioPath).Select((seconds, index) => (seconds, index)))
+        foreach (var (seconds, index) in PreviewTimes(audioPath, count).Select((seconds, index) => (seconds, index)))
         {
             var path = Path.Combine(framesDirectory, "preview_" + index.ToString("00") + ".jpg");
             var result = await RunAsync(
@@ -147,9 +465,10 @@ static class FfmpegExtractor
         string ffmpegPath,
         string videoPath,
         double seconds,
-        string mediaDirectory)
+        string mediaDirectory,
+        int index = 0)
     {
-        var path = Path.Combine(mediaDirectory, "frames", "cover.jpg");
+        var path = Path.Combine(mediaDirectory, "frames", "cover_" + index.ToString("00") + ".jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var result = await RunAsync(
             ffmpegPath,
@@ -167,7 +486,18 @@ static class FfmpegExtractor
             return false;
         }
 
-        var times = PreviewTimes(audioPath).ToList();
+        var framesDirectory = Path.Combine(Path.GetDirectoryName(audioPath)!, "frames");
+        var count = 8;
+        if (Directory.Exists(framesDirectory))
+        {
+            var files = Directory.GetFiles(framesDirectory, "preview_*.jpg").Length;
+            if (files > 0)
+            {
+                count = files;
+            }
+        }
+
+        var times = PreviewTimes(audioPath, count).ToList();
         if (index < 0 || index >= times.Count)
         {
             seconds = 0;
@@ -178,9 +508,9 @@ static class FfmpegExtractor
         return true;
     }
 
-    static IEnumerable<double> PreviewTimes(string audioPath)
+    static IEnumerable<double> PreviewTimes(string audioPath, int count)
     {
-        const int count = 8;
+        count = Math.Max(1, count);
         var duration = WavSeconds(audioPath);
         if (duration <= 1)
         {
@@ -189,6 +519,12 @@ static class FfmpegExtractor
         }
 
         var last = Math.Max(0, duration - 0.05);
+        if (count == 1)
+        {
+            yield return Math.Min(duration * 0.5, last);
+            yield break;
+        }
+
         for (var index = 0; index < count; index++)
         {
             var seconds = duration * (0.05 + 0.90 * index / (count - 1));
@@ -207,7 +543,27 @@ static class FfmpegExtractor
 
     static Regex DurationPattern() => new(@"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.CultureInvariant);
 
-    private static async Task<(int ExitCode, string Error)> RunAsync(string ffmpegPath, params string[] args)
+    static Regex SizePattern() => new(@"(\d{3,5})x(\d{3,5})", RegexOptions.CultureInvariant);
+
+    static Regex PtsTimePattern() => new(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.CultureInvariant);
+
+    private static Task<(int ExitCode, string Error)> RunAsync(string ffmpegPath, params string[] args)
+    {
+        return RunCoreAsync(ffmpegPath, null, args);
+    }
+
+    private static async Task<(int ExitCode, string Error)> RunProgressAsync(
+        string ffmpegPath,
+        Action<string> onOutput,
+        params string[] args)
+    {
+        return await RunCoreAsync(ffmpegPath, onOutput, args);
+    }
+
+    private static async Task<(int ExitCode, string Error)> RunCoreAsync(
+        string ffmpegPath,
+        Action<string>? onOutput,
+        params string[] args)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -225,12 +581,36 @@ static class FfmpegExtractor
         }
 
         using var process = new Process { StartInfo = startInfo };
+        if (onOutput is null)
+        {
+            process.Start();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            _ = await stdoutTask;
+            return (process.ExitCode, await stderrTask);
+        }
+
+        var error = new StringBuilder();
+        process.OutputDataReceived += (_, eventArgs) =>
+        {
+            if (eventArgs.Data is not null)
+            {
+                onOutput(eventArgs.Data);
+            }
+        };
+        process.ErrorDataReceived += (_, eventArgs) =>
+        {
+            if (eventArgs.Data is not null)
+            {
+                error.AppendLine(eventArgs.Data);
+            }
+        };
         process.Start();
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
         await process.WaitForExitAsync();
-        _ = await stdoutTask;
-        return (process.ExitCode, await stderrTask);
+        return (process.ExitCode, error.ToString());
     }
 
     private static string Trim(string error)

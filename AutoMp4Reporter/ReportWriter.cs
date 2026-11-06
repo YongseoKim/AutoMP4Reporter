@@ -1,64 +1,89 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace AutoMp4Reporter;
 
-readonly record struct WrittenReport(string Summary, string Body);
+readonly record struct ReportSection(string Title, string Body);
+
+readonly record struct WrittenReport(IReadOnlyList<ReportSection> Sections)
+{
+    public string Summary => string.Join(
+        "\n\n",
+        Sections.Select(section => section.Body.Trim()).Where(text => text.Length > 0));
+}
 
 static class ReportWriter
 {
     const int TokenBudget = 1800;
-    const int ParagraphTokens = 320;
+    const int ParagraphTokens = 360;
 
     public static async Task<WrittenReport> WriteAsync(
-        IReadOnlyList<TranscriptLine> lines,
+        IReadOnlyList<TranscriptScene> scenes,
         string reportLanguage,
-        int paragraphCount,
         Action<string> report,
         CancellationToken cancellationToken)
     {
         var language = LanguageName(reportLanguage);
         var languageRule = LanguageRule(language);
-        var formatted = string.Join(
-            "\n",
-            lines.Select(line => $"[{line.Start:hh\\:mm\\:ss}] {line.Text}"));
-        var chunks = Chunks(formatted);
-        var source = formatted;
+        var count = Math.Max(1, scenes.Count);
         await using var qwen = await QwenSession.StartAsync(report, cancellationToken);
-        if (chunks.Count > 1)
-        {
-            var notes = new List<string>();
-            for (var index = 0; index < chunks.Count; index++)
-            {
-                report($"Summarizing transcript part {index + 1} of {chunks.Count}...");
-                notes.Add(await qwen.CompleteAsync(
-                    CondensePrompt(chunks[index], language),
-                    ParagraphTokens,
-                    cancellationToken,
-                    languageRule));
-            }
-
-            source = string.Join("\n\n", notes);
-        }
-
-        var count = Math.Clamp(paragraphCount, 1, 10);
-        var paragraphs = new List<string>();
+        var sections = new List<ReportSection>();
         for (var index = 0; index < count; index++)
         {
-            report($"Writing paragraph {index + 1} of {count}...");
+            report($"Writing section {index + 1} of {count}...");
+            var scene = index < scenes.Count
+                ? scenes[index]
+                : new TranscriptScene(TimeSpan.Zero, TimeSpan.FromSeconds(1), []);
+            var source = await SceneSourceAsync(qwen, scene, language, languageRule, report, cancellationToken);
             var answer = await qwen.CompleteAsync(
-                ParagraphPrompt(source, language, index, count, paragraphs),
+                SectionPrompt(source, language, index, count, sections, scene),
                 ParagraphTokens,
                 cancellationToken,
                 languageRule);
-            var paragraph = ParagraphText(answer);
-            if (!string.IsNullOrWhiteSpace(paragraph))
+            var section = ParseSection(answer);
+            if (section.Body.Length == 0 && section.Title.Length == 0 && source.Length > 0)
             {
-                paragraphs.Add(paragraph);
+                section = new ReportSection(DefaultTitle(source), source);
             }
+
+            sections.Add(section);
         }
 
-        var reportText = string.Join("\n\n", paragraphs).Trim();
-        return new WrittenReport(reportText, reportText);
+        return new WrittenReport(sections);
+    }
+
+    static async Task<string> SceneSourceAsync(
+        QwenSession qwen,
+        TranscriptScene scene,
+        string language,
+        string languageRule,
+        Action<string> report,
+        CancellationToken cancellationToken)
+    {
+        var formatted = scene.FormattedTranscript.Trim();
+        if (formatted.Length == 0)
+        {
+            return "";
+        }
+
+        var chunks = Chunks(formatted);
+        if (chunks.Count <= 1)
+        {
+            return formatted;
+        }
+
+        var notes = new List<string>();
+        for (var index = 0; index < chunks.Count; index++)
+        {
+            report($"Summarizing scene notes {index + 1} of {chunks.Count}...");
+            notes.Add(await qwen.CompleteAsync(
+                CondensePrompt(chunks[index], language),
+                ParagraphTokens,
+                cancellationToken,
+                languageRule));
+        }
+
+        return string.Join("\n\n", notes);
     }
 
     static string LanguageName(string reportLanguage) => reportLanguage switch
@@ -75,33 +100,42 @@ static class ReportWriter
         _ => "Reply in English only."
     };
 
-    static string ParagraphPrompt(
+    static string SectionPrompt(
         string transcript,
         string language,
         int index,
         int count,
-        IReadOnlyList<string> written)
+        IReadOnlyList<ReportSection> written,
+        TranscriptScene scene)
     {
         var focus = count == 1
-            ? "Cover the video from start to end in this single paragraph."
+            ? "Cover this whole video scene in one section."
             : index switch
             {
-                0 => "Open with what the video is about.",
-                _ when index == count - 1 => "Close with how the video ends. Do not repeat earlier paragraphs.",
-                _ => "Continue with the next events. Keep names and numbers. Do not repeat earlier paragraphs."
+                0 => "Open with what happens in this opening scene.",
+                _ when index == count - 1 => "Close with how this final scene ends. Do not repeat earlier sections.",
+                _ => "Cover only this scene. Keep names and numbers. Do not repeat earlier sections."
             };
-        var prior = written.Count == 0 ? "(none)" : string.Join("\n\n", written);
+        var prior = written.Count == 0
+            ? "(none)"
+            : string.Join(
+                "\n\n",
+                written.Select(section => $"TITLE: {section.Title}\nBODY: {section.Body}"));
+        var window = $"{scene.Start:hh\\:mm\\:ss} - {scene.End:hh\\:mm\\:ss}";
         return $"""
-            Write paragraph {index + 1} of {count} of a video report in {language}.
-            The transcript language does not matter. The paragraph itself must be in {language}.
+            Write section {index + 1} of {count} of a video report in {language}.
+            This section corresponds to one visual scene change window: {window}.
+            The transcript language does not matter. The section itself must be in {language}.
             {focus}
-            Write one paragraph of prose only. Stay within {ParagraphTokens} tokens.
+            Return exactly this format and nothing else:
+            TITLE: <short headline, max 18 words, no bullet, no period at the end>
+            BODY: <one paragraph of prose>
 
-            Earlier paragraphs:
+            Earlier sections:
             {prior}
 
-            Transcript:
-            {transcript}
+            Scene transcript:
+            {(transcript.Length > 0 ? transcript : "(no speech in this scene)")}
             """;
     }
 
@@ -116,6 +150,79 @@ static class ReportWriter
             Excerpt:
             {excerpt}
             """;
+    }
+
+    static ReportSection ParseSection(string answer)
+    {
+        var title = "";
+        var bodyParts = new List<string>();
+        foreach (var raw in answer.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            if (TryLabel(line, "TITLE:", out var titled))
+            {
+                title = titled;
+                continue;
+            }
+
+            if (TryLabel(line, "BODY:", out var body))
+            {
+                if (body.Length > 0)
+                {
+                    bodyParts.Add(body);
+                }
+
+                continue;
+            }
+
+            if (TrySummary(line, out var hint))
+            {
+                line = hint;
+            }
+
+            if (line.Length > 0)
+            {
+                bodyParts.Add(line);
+            }
+        }
+
+        var bodyText = string.Join(" ", bodyParts).Trim();
+        if (title.Length == 0 && bodyText.Length > 0)
+        {
+            title = DefaultTitle(bodyText);
+        }
+
+        return new ReportSection(title, bodyText);
+    }
+
+    static bool TryLabel(string line, string label, out string value)
+    {
+        if (line.StartsWith(label, StringComparison.OrdinalIgnoreCase))
+        {
+            value = line[label.Length..].Trim().TrimStart('•', '-', '–').Trim();
+            return true;
+        }
+
+        value = "";
+        return false;
+    }
+
+    static string DefaultTitle(string body)
+    {
+        var sentence = Regex.Split(body, @"(?<=[.!?。！？])\s+")
+            .Select(part => part.Trim())
+            .FirstOrDefault(part => part.Length > 0) ?? body;
+        if (sentence.Length <= 36)
+        {
+            return sentence.TrimEnd('.', '。', '!', '?', '！', '？');
+        }
+
+        return sentence[..36].TrimEnd() + "…";
     }
 
     static List<string> Chunks(string text)
@@ -176,31 +283,6 @@ static class ReportWriter
         }
 
         return other * 2 + (ascii + 3) / 4;
-    }
-
-    static string ParagraphText(string answer)
-    {
-        var parts = new List<string>();
-        foreach (var raw in answer.Replace("\r\n", "\n").Split('\n'))
-        {
-            var line = raw.Trim();
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            if (TrySummary(line, out var hint))
-            {
-                line = hint;
-            }
-
-            if (line.Length > 0)
-            {
-                parts.Add(line);
-            }
-        }
-
-        return string.Join(" ", parts).Trim();
     }
 
     static bool TrySummary(string line, out string summary)

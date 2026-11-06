@@ -21,14 +21,19 @@ static class ClipRanker
         Action<string> report,
         CancellationToken cancellationToken)
     {
-        if (frames.Count == 0)
-        {
-            return null;
-        }
+        var chosen = await ChooseManyAsync(frames, [summary], report, cancellationToken);
+        return chosen.Count == 0 ? null : chosen[0];
+    }
 
-        if (frames.Count == 1 || string.IsNullOrWhiteSpace(summary))
+    public static async Task<IReadOnlyList<string>> ChooseManyAsync(
+        IReadOnlyList<string> frames,
+        IReadOnlyList<string> queries,
+        Action<string> report,
+        CancellationToken cancellationToken)
+    {
+        if (frames.Count == 0 || queries.Count == 0)
         {
-            return frames[frames.Count / 2];
+            return [];
         }
 
         var prepared = new List<PreparedFrame>();
@@ -51,7 +56,7 @@ static class ClipRanker
 
         if (prepared.Count == 0)
         {
-            return frames[frames.Count / 2];
+            return Spread(frames, queries.Count);
         }
 
         var visible = prepared.Where(frame => !frame.Dark).ToList();
@@ -60,17 +65,17 @@ static class ClipRanker
             visible = prepared;
         }
 
-        if (visible.Count == 1)
+        if (visible.Count == 1 || queries.All(string.IsNullOrWhiteSpace))
         {
-            return visible[0].Path;
+            return Spread(visible.Select(frame => frame.Path).ToList(), queries.Count);
         }
 
         try
         {
             report("Scoring frames with CLIP...");
             await LocalRuntime.EnsureClipAsync(report, cancellationToken);
-            var chosen = await Task.Run(() => Rank(visible, summary), cancellationToken);
-            report("Selected " + Path.GetFileName(chosen));
+            var chosen = await Task.Run(() => RankMany(visible, queries), cancellationToken);
+            report("Selected " + chosen.Count + " frames.");
             return chosen;
         }
         catch (OperationCanceledException)
@@ -79,33 +84,75 @@ static class ClipRanker
         }
         catch (Exception ex)
         {
-            report("Could not score frames (" + ex.Message + "). Using a middle frame.");
-            return visible[visible.Count / 2].Path;
+            report("Could not score frames (" + ex.Message + "). Using spaced frames.");
+            return Spread(visible.Select(frame => frame.Path).ToList(), queries.Count);
         }
     }
 
-    static string Rank(List<PreparedFrame> frames, string summary)
+    static List<string> RankMany(List<PreparedFrame> frames, IReadOnlyList<string> queries)
     {
         lock (Gate)
         {
             tokenizer ??= new ClipTokenizer(LocalRuntime.ClipVocabPath, LocalRuntime.ClipMergesPath);
             textSession ??= Open(LocalRuntime.ClipTextPath);
             visionSession ??= Open(LocalRuntime.ClipVisionPath);
-            var text = EmbedText(textSession, tokenizer.Encode(summary));
-            var bestScore = float.NegativeInfinity;
-            var bestPath = frames[frames.Count / 2].Path;
-            foreach (var frame in frames)
+            var embeddings = frames.Select(frame => EmbedImage(visionSession, frame.Pixels)).ToList();
+            var used = new bool[frames.Count];
+            var chosen = new List<string>();
+            foreach (var query in queries)
             {
-                var score = Cosine(text, EmbedImage(visionSession, frame.Pixels));
-                if (score > bestScore)
+                var prompt = string.IsNullOrWhiteSpace(query) ? "a clear video frame" : query;
+                var text = EmbedText(textSession, tokenizer.Encode(prompt));
+                var bestScore = float.NegativeInfinity;
+                var bestIndex = -1;
+                for (var index = 0; index < frames.Count; index++)
                 {
-                    bestScore = score;
-                    bestPath = frame.Path;
+                    if (used[index] && used.Any(value => !value))
+                    {
+                        continue;
+                    }
+
+                    var score = Cosine(text, embeddings[index]);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestIndex = index;
+                    }
                 }
+
+                if (bestIndex < 0)
+                {
+                    bestIndex = frames.Count / 2;
+                }
+
+                used[bestIndex] = true;
+                chosen.Add(frames[bestIndex].Path);
             }
 
-            return bestPath;
+            return chosen;
         }
+    }
+
+    static List<string> Spread(IReadOnlyList<string> frames, int count)
+    {
+        var chosen = new List<string>();
+        if (frames.Count == 0 || count <= 0)
+        {
+            return chosen;
+        }
+
+        if (count == 1 || frames.Count == 1)
+        {
+            chosen.Add(frames[frames.Count / 2]);
+            return chosen;
+        }
+
+        for (var index = 0; index < count; index++)
+        {
+            chosen.Add(frames[(int)Math.Round(index * (frames.Count - 1) / (double)(count - 1))]);
+        }
+
+        return chosen;
     }
 
     static InferenceSession Open(string path)

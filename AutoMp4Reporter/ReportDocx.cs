@@ -8,10 +8,22 @@ using DocumentFormat.OpenXml.Wordprocessing;
 
 namespace AutoMp4Reporter;
 
-readonly record struct DocxView(byte[]? Image, IReadOnlyList<string> Paragraphs);
+enum DocxTemplate
+{
+    Article,
+    Card
+}
+
+readonly record struct DocxBlock(byte[]? Image, string Title, string Text);
+
+readonly record struct DocxView(IReadOnlyList<DocxBlock> Blocks, DocxTemplate Template);
 
 static class ReportDocx
 {
+    const long ArticleImageWidth = 6L * 914400;
+    const long CardImageWidth = 2377440;
+    const long CardImageHeight = 2194560;
+
     public static DocxView Read(string path)
     {
         using var document = WordprocessingDocument.Open(path, false);
@@ -19,112 +31,446 @@ static class ReportDocx
         var body = main?.Document?.Body;
         if (main is null || body is null)
         {
-            return new DocxView(null, []);
+            return new DocxView([], DocxTemplate.Article);
         }
 
-        byte[]? image = null;
-        var imagePart = main.ImageParts.FirstOrDefault();
-        if (imagePart is not null)
+        var tables = body.Elements<Table>().ToList();
+        if (tables.Count > 0)
         {
-            using var stream = imagePart.GetStream();
-            using var memory = new MemoryStream();
-            stream.CopyTo(memory);
-            image = memory.ToArray();
+            var cards = tables
+                .Select(table => ReadCard(main, table))
+                .ToList();
+            return new DocxView(cards, DocxTemplate.Card);
         }
 
-        var paragraphs = body
-            .Elements<Paragraph>()
-            .Select(paragraph => paragraph.InnerText.Trim())
-            .Where(text => text.Length > 0)
-            .ToList();
-        return new DocxView(image, paragraphs);
+        return new DocxView(ReadArticle(main, body), DocxTemplate.Article);
     }
 
-    public static void ReplaceImage(string path, string imagePath)
+    public static void ReplaceImage(string path, string imagePath, int index)
     {
         var view = Read(path);
-        Create(path, imagePath, string.Join("\n\n", view.Paragraphs));
+        Rewrite(
+            path,
+            view,
+            imagePath,
+            index,
+            view.Blocks.Select(block => new ReportSection(block.Title, block.Text)).ToList());
     }
 
-    public static void ReplaceParagraphs(string path, IReadOnlyList<string> paragraphs)
+    public static void ReplaceSections(string path, IReadOnlyList<ReportSection> sections)
     {
-        using var document = WordprocessingDocument.Open(path, true);
-        var body = document.MainDocumentPart?.Document?.Body;
-        if (body is null)
-        {
-            return;
-        }
-
-        foreach (var paragraph in body.Elements<Paragraph>().ToList())
-        {
-            if (paragraph.Descendants<Drawing>().Any() || string.IsNullOrWhiteSpace(paragraph.InnerText))
-            {
-                continue;
-            }
-
-            paragraph.Remove();
-        }
-
-        foreach (var text in paragraphs)
-        {
-            var line = text.Trim();
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            body.Append(new Paragraph(new Run(new Text(Sanitize(line)) { Space = SpaceProcessingModeValues.Preserve })));
-        }
-
-        document.MainDocumentPart!.Document!.Save();
+        var view = Read(path);
+        Rewrite(path, view, replacementImage: null, replacementIndex: -1, sections);
     }
 
-    public static void Create(string path, string? imagePath, string report)
+    public static void Create(
+        string path,
+        IReadOnlyList<string?> imagePaths,
+        IReadOnlyList<ReportSection> sections,
+        DocxTemplate template = DocxTemplate.Article)
     {
         using var document = WordprocessingDocument.Create(path, WordprocessingDocumentType.Document);
         var main = document.AddMainDocumentPart();
         main.Document = new Document(new Body());
         var body = main.Document.Body!;
-        if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+        if (template == DocxTemplate.Card)
         {
-            body.Append(ImageParagraph(main, imagePath, 1));
-            body.Append(new Paragraph());
+            FillCard(body, main, imagePaths, sections);
         }
-
-        foreach (var line in report.Replace("\r\n", "\n").Split('\n'))
+        else
         {
-            var text = line.Trim();
-            if (text.Length == 0)
-            {
-                continue;
-            }
-
-            body.Append(new Paragraph(new Run(new Text(Sanitize(text)) { Space = SpaceProcessingModeValues.Preserve })));
+            FillArticle(body, main, imagePaths, sections);
         }
 
         main.Document.Save();
     }
 
-    static Paragraph ImageParagraph(MainDocumentPart main, string imagePath, uint imageId)
+    static void Rewrite(
+        string path,
+        DocxView view,
+        string? replacementImage,
+        int replacementIndex,
+        IReadOnlyList<ReportSection> sections)
     {
-        var imagePart = main.AddImagePart(ImagePartType.Jpeg);
-        using (var stream = File.OpenRead(imagePath))
+        var temps = new List<string?>();
+        var created = new List<string>();
+        try
         {
-            imagePart.FeedData(stream);
+            foreach (var block in view.Blocks)
+            {
+                if (block.Image is { Length: > 0 })
+                {
+                    var temp = Path.Combine(Path.GetTempPath(), "amr-" + Guid.NewGuid().ToString("N") + ".jpg");
+                    File.WriteAllBytes(temp, block.Image);
+                    temps.Add(temp);
+                    created.Add(temp);
+                }
+                else
+                {
+                    temps.Add(null);
+                }
+            }
+
+            if (replacementImage is not null)
+            {
+                while (temps.Count <= replacementIndex)
+                {
+                    temps.Add(null);
+                }
+
+                temps[replacementIndex] = replacementImage;
+            }
+
+            Create(path, temps, sections, view.Template);
+        }
+        finally
+        {
+            foreach (var temp in created)
+            {
+                if (temp == replacementImage)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+    }
+
+    static List<DocxBlock> ReadArticle(MainDocumentPart main, Body body)
+    {
+        var paragraphs = body.Elements<Paragraph>().ToList();
+        var hasTitles = paragraphs.Any(paragraph =>
+            ImageBytes(main, paragraph) is null && LooksLikeTitle(paragraph.InnerText));
+        if (!hasTitles)
+        {
+            return ReadLegacyArticle(main, body);
         }
 
+        var blocks = new List<DocxBlock>();
+        string? title = null;
+        byte[]? image = null;
+        foreach (var paragraph in paragraphs)
+        {
+            var picture = ImageBytes(main, paragraph);
+            if (picture is not null)
+            {
+                image = picture;
+                continue;
+            }
+
+            var raw = paragraph.InnerText.Trim();
+            if (raw.Length == 0)
+            {
+                continue;
+            }
+
+            if (LooksLikeTitle(raw) || title is null)
+            {
+                if (title is not null)
+                {
+                    blocks.Add(new DocxBlock(image, title, ""));
+                    image = null;
+                }
+
+                title = StripBullet(raw);
+                continue;
+            }
+
+            blocks.Add(new DocxBlock(image, title, StripBullet(raw)));
+            title = null;
+            image = null;
+        }
+
+        if (title is not null)
+        {
+            blocks.Add(new DocxBlock(image, title, ""));
+        }
+
+        return blocks;
+    }
+
+    static bool LooksLikeTitle(string text)
+    {
+        var trimmed = text.TrimStart();
+        return trimmed.StartsWith('•') || trimmed.StartsWith('·');
+    }
+
+    static List<DocxBlock> ReadLegacyArticle(MainDocumentPart main, Body body)
+    {
+        var images = new List<byte[]?>();
+        var texts = new List<string>();
+        foreach (var paragraph in body.Elements<Paragraph>())
+        {
+            var image = ImageBytes(main, paragraph);
+            if (image is not null)
+            {
+                images.Add(image);
+                continue;
+            }
+
+            var text = paragraph.InnerText.Trim();
+            if (text.Length > 0)
+            {
+                texts.Add(text);
+            }
+        }
+
+        var count = Math.Max(images.Count, texts.Count);
+        var blocks = new List<DocxBlock>();
+        for (var index = 0; index < count; index++)
+        {
+            blocks.Add(new DocxBlock(
+                index < images.Count ? images[index] : null,
+                "",
+                index < texts.Count ? texts[index] : ""));
+        }
+
+        return blocks;
+    }
+
+    static DocxBlock ReadCard(MainDocumentPart main, Table table)
+    {
+        var image = ImageBytes(main, table);
+        var cell = table.Elements<TableRow>().FirstOrDefault()?.Elements<TableCell>().Skip(1).FirstOrDefault();
+        if (cell is null)
+        {
+            return new DocxBlock(image, "", "");
+        }
+
+        var texts = cell.Elements<Paragraph>()
+            .Select(paragraph => StripBullet(paragraph.InnerText.Trim()))
+            .Where(text => text.Length > 0)
+            .ToList();
+        if (texts.Count == 0)
+        {
+            return new DocxBlock(image, "", "");
+        }
+
+        if (texts.Count == 1)
+        {
+            return new DocxBlock(image, "", texts[0]);
+        }
+
+        return new DocxBlock(image, texts[0], string.Join(" ", texts.Skip(1)));
+    }
+
+    static void FillArticle(
+        Body body,
+        MainDocumentPart main,
+        IReadOnlyList<string?> imagePaths,
+        IReadOnlyList<ReportSection> sections)
+    {
+        var count = Math.Max(Math.Max(imagePaths.Count, sections.Count), 1);
+        uint imageId = 1;
+        for (var index = 0; index < count; index++)
+        {
+            var section = index < sections.Count ? sections[index] : new ReportSection("", "");
+            if (section.Title.Length > 0)
+            {
+                body.Append(TitleParagraph(section.Title));
+            }
+
+            var imagePath = index < imagePaths.Count ? imagePaths[index] : null;
+            if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+            {
+                body.Append(ImageParagraph(main, imagePath, imageId++, ArticleImageWidth));
+                body.Append(new Paragraph());
+            }
+
+            if (section.Body.Length > 0)
+            {
+                body.Append(TextParagraph(section.Body));
+            }
+
+            if (index < count - 1)
+            {
+                body.Append(new Paragraph());
+            }
+        }
+    }
+
+    static void FillCard(
+        Body body,
+        MainDocumentPart main,
+        IReadOnlyList<string?> imagePaths,
+        IReadOnlyList<ReportSection> sections)
+    {
+        var count = Math.Max(Math.Max(imagePaths.Count, sections.Count), 1);
+        uint imageId = 1;
+        for (var index = 0; index < count; index++)
+        {
+            var imagePath = index < imagePaths.Count ? imagePaths[index] : null;
+            string? relationshipId = null;
+            if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+            {
+                relationshipId = AddImage(main, imagePath);
+            }
+
+            var section = index < sections.Count ? sections[index] : new ReportSection("", "");
+            body.Append(CardTable(main, imagePath, relationshipId, section, imageId++));
+            body.Append(new Paragraph());
+        }
+    }
+
+    static Table CardTable(
+        MainDocumentPart main,
+        string? imagePath,
+        string? relationshipId,
+        ReportSection section,
+        uint imageId)
+    {
+        var imageCell = new TableCell(
+            new TableCellProperties(
+                new TableCellWidth { Width = "2000", Type = TableWidthUnitValues.Pct },
+                new TableCellVerticalAlignment { Val = TableVerticalAlignmentValues.Center }));
+        if (relationshipId is not null && !string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+        {
+            imageCell.Append(ImageParagraph(main, imagePath, imageId, CardImageWidth, CardImageHeight, relationshipId));
+        }
+        else
+        {
+            imageCell.Append(new Paragraph());
+        }
+
+        var textCell = new TableCell(
+            new TableCellProperties(
+                new TableCellWidth { Width = "3000", Type = TableWidthUnitValues.Pct },
+                new TableCellVerticalAlignment { Val = TableVerticalAlignmentValues.Center }));
+        if (section.Title.Length > 0)
+        {
+            textCell.Append(TitleParagraph(section.Title));
+        }
+
+        if (section.Body.Length > 0)
+        {
+            textCell.Append(TextParagraph(section.Body));
+        }
+        else if (section.Title.Length == 0)
+        {
+            textCell.Append(new Paragraph());
+        }
+
+        var row = new TableRow();
+        row.Append(imageCell);
+        row.Append(textCell);
+
+        var table = new Table(
+            new TableProperties(
+                new TableWidth { Width = "5000", Type = TableWidthUnitValues.Pct },
+                new TableLayout { Type = TableLayoutValues.Fixed },
+                CardBorders(),
+                new TableCellMarginDefault(
+                    new TopMargin { Width = "160", Type = TableWidthUnitValues.Dxa },
+                    new BottomMargin { Width = "160", Type = TableWidthUnitValues.Dxa },
+                    new TableCellLeftMargin { Width = 160, Type = TableWidthValues.Dxa },
+                    new TableCellRightMargin { Width = 160, Type = TableWidthValues.Dxa })),
+            new TableGrid(
+                new GridColumn { Width = "3600" },
+                new GridColumn { Width = "5400" }));
+        table.Append(row);
+        return table;
+    }
+
+    static TableBorders CardBorders()
+    {
+        const string color = "E5E7EB";
+        return new TableBorders(
+            new TopBorder { Val = BorderValues.Single, Color = color, Size = 8, Space = 0 },
+            new LeftBorder { Val = BorderValues.Single, Color = color, Size = 8, Space = 0 },
+            new BottomBorder { Val = BorderValues.Single, Color = color, Size = 8, Space = 0 },
+            new RightBorder { Val = BorderValues.Single, Color = color, Size = 8, Space = 0 },
+            new InsideHorizontalBorder { Val = BorderValues.Nil },
+            new InsideVerticalBorder { Val = BorderValues.Nil });
+    }
+
+    static byte[]? ImageBytes(MainDocumentPart main, OpenXmlElement scope)
+    {
+        var embed = scope.Descendants<A.Blip>().FirstOrDefault()?.Embed?.Value;
+        if (string.IsNullOrEmpty(embed))
+        {
+            return null;
+        }
+
+        if (main.GetPartById(embed) is not ImagePart imagePart)
+        {
+            return null;
+        }
+
+        using var stream = imagePart.GetStream();
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        return memory.ToArray();
+    }
+
+    static Paragraph TitleParagraph(string text)
+    {
+        var run = new Run(
+            new RunProperties(
+                new Bold(),
+                new RunFonts { Ascii = "Malgun Gothic", HighAnsi = "Malgun Gothic", EastAsia = "Malgun Gothic" },
+                new FontSize { Val = "22" },
+                new FontSizeComplexScript { Val = "22" }),
+            new Text("• " + Sanitize(text)) { Space = SpaceProcessingModeValues.Preserve });
+        return new Paragraph(
+            new ParagraphProperties(
+                new SpacingBetweenLines { After = "120", Line = "276", LineRule = LineSpacingRuleValues.Auto }),
+            run);
+    }
+
+    static Paragraph TextParagraph(string text)
+    {
+        var run = new Run(
+            new RunProperties(
+                new RunFonts { Ascii = "Malgun Gothic", HighAnsi = "Malgun Gothic", EastAsia = "Malgun Gothic" },
+                new FontSize { Val = "22" },
+                new FontSizeComplexScript { Val = "22" }),
+            new Text(Sanitize(text)) { Space = SpaceProcessingModeValues.Preserve });
+        return new Paragraph(
+            new ParagraphProperties(
+                new SpacingBetweenLines { After = "200", Line = "276", LineRule = LineSpacingRuleValues.Auto }),
+            run);
+    }
+
+    static string AddImage(MainDocumentPart main, string imagePath)
+    {
+        var imagePart = main.AddImagePart(ImagePartType.Jpeg);
+        using var stream = File.OpenRead(imagePath);
+        imagePart.FeedData(stream);
+        return main.GetIdOfPart(imagePart);
+    }
+
+    static Paragraph ImageParagraph(
+        MainDocumentPart main,
+        string imagePath,
+        uint imageId,
+        long maxWidth,
+        long maxHeight = 0,
+        string? relationshipId = null)
+    {
+        relationshipId ??= AddImage(main, imagePath);
         var (pixelWidth, pixelHeight) = JpegSize(imagePath);
         const long emusPerPixel = 9525;
-        var width = pixelWidth * emusPerPixel;
-        var height = pixelHeight * emusPerPixel;
-        const long maxWidth = 6L * 914400;
+        var width = Math.Max(1, pixelWidth) * emusPerPixel;
+        var height = Math.Max(1, pixelHeight) * emusPerPixel;
         if (width > maxWidth)
         {
             height = height * maxWidth / width;
             width = maxWidth;
         }
 
-        var relationshipId = main.GetIdOfPart(imagePart);
+        if (maxHeight > 0 && height > maxHeight)
+        {
+            width = width * maxHeight / height;
+            height = maxHeight;
+        }
+
         var drawing = new Drawing(
             new DW.Inline(
                 new DW.Extent { Cx = width, Cy = height },
@@ -195,6 +541,11 @@ static class ReportDocx
         }
 
         return (1280, 720);
+    }
+
+    static string StripBullet(string text)
+    {
+        return text.TrimStart('•', '·', '-', '–', ' ').Trim();
     }
 
     static string Sanitize(string text)

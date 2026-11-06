@@ -7,6 +7,8 @@
         Title="Auto MP4 Reporter"
         WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
+        PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
+        PreviewKeyDown="Window_PreviewKeyDown"
         Background="#EEF1F4"
         FontFamily="Segoe UI"
         MinWidth="1280"
@@ -19,17 +21,32 @@
 
         <Border Grid.Column="0" Background="White" BorderBrush="#E2E6EA" BorderThickness="0,0,1,0" Padding="28,32">
             <DockPanel>
-                <Button Name="btnCreateReport" DockPanel.Dock="Bottom" Content="Create Report" FontSize="16" Height="48" Click="CreateReport_Click"/>
-                <TextBlock Name="txtStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,0,0,16" FontSize="14" Foreground="#4B5563" Text="Choose a video, then create the report."/>
+                <StackPanel DockPanel.Dock="Bottom">
+                    <Button Name="btnPlanClips" Content="Edit Clips" Height="40" Margin="0,0,0,8" FontSize="15" Click="PlanClips_Click"/>
+                    <Button Name="btnSubtitles" Content="Add Subtitles" Height="40" Margin="0,0,0,8" FontSize="15" Click="Subtitles_Click"/>
+                    <Grid Height="48">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Name="btnCreateReport" Content="Write Text" FontSize="15" Click="CreateReport_Click"/>
+                        <Button Name="btnCreatePpt" Grid.Column="2" Content="Create PPT" FontSize="15" Click="CreatePpt_Click"/>
+                    </Grid>
+                </StackPanel>
+                <TextBlock Name="txtStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,0,0,16" FontSize="14" Foreground="#4B5563" Text="Choose a video, then create a report or add subtitles."/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
                     <TextBlock Text="Upload Video" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
                     <Grid Margin="0,0,0,22">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBox Name="txtVideoPath" Height="36" VerticalContentAlignment="Center" FontSize="14" Padding="8,0" Text="mp4 file"/>
-                        <Button Grid.Column="1" Content="File" Width="72" Height="36" Margin="8,0,0,0" FontSize="14" Click="Button_Click"/>
+                        <Button Grid.Column="1" Content="File" Width="64" Height="36" Margin="8,0,0,0" FontSize="14" Click="Button_Click"/>
+                        <Button Name="btnPhone" Grid.Column="2" Content="Phone" Width="72" Height="36" Margin="8,0,0,0" FontSize="14" Click="Phone_Click"/>
                     </Grid>
 
                     <TextBlock Text="Language" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
@@ -39,11 +56,20 @@
                         <ComboBoxItem Content="한국어"/>
                     </ComboBox>
 
-                    <TextBlock Text="Paragraphs" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
-                    <ComboBox Name="cboParagraphs" Height="36" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
-                        <ComboBoxItem Content="1"/>
+                    <TextBlock Text="Template" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
+                    <ComboBox Name="cboTemplate" Height="36" Margin="0,0,0,8" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
+                        <ComboBoxItem Content="Template 1"/>
+                        <ComboBoxItem Content="Template 2"/>
                     </ComboBox>
+                    <TextBlock Text="Paragraphs are set automatically from scene changes." FontSize="12" Foreground="#6B7280" TextWrapping="Wrap"/>
+                    <Border Name="phonePanel" Visibility="Collapsed" Margin="0,22,0,8" Background="#F8FAFC" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="16">
+                        <StackPanel>
+                            <Image Name="imgQr" Width="220" Height="220" HorizontalAlignment="Center" Stretch="Uniform"/>
+                            <TextBlock Name="txtPhoneUrl" TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0" FontSize="12" Foreground="#4B5563"/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
+                </ScrollViewer>
             </DockPanel>
         </Border>
 
@@ -59,6 +85,17 @@
                     </Border>
                 </Grid>
             </ScrollViewer>
+            <Border Name="rewritePanel" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="80,0,80,36">
+                <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="10" Padding="16,14">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="20" ShadowDepth="2" Opacity="0.16" Color="#000000"/>
+                    </Border.Effect>
+                    <StackPanel>
+                        <TextBlock Name="txtRewriteHint" TextWrapping="Wrap" FontSize="12" Foreground="#6B7280" Margin="0,0,0,8"/>
+                        <TextBox Name="txtRewritePrompt" Height="36" FontSize="14" VerticalContentAlignment="Center" Padding="8,0" PreviewKeyDown="RewritePrompt_PreviewKeyDown"/>
+                    </StackPanel>
+                </Border>
+            </Border>
         </Grid>
     </Grid>
 </Window>
