@@ -35,13 +35,21 @@ static class SceneKeepPlanner
     public const double Tolerance = 0.10;
     const double PadSeconds = 0.75;
     const int ScoreTokens = 420;
+    const int AmbiguousMin = 36;
+    const int AmbiguousMax = 69;
+    const int MaxVlReviews = 8;
+    const int VlScoreTokens = 96;
 
     public static async Task<SceneKeepPlan> PlanAsync(
         IReadOnlyList<TranscriptScene> scenes,
         double durationSeconds,
         Action<string> report,
         CancellationToken cancellationToken,
-        string? planJsonPath = null)
+        string? planJsonPath = null,
+        string? ffmpegPath = null,
+        string? videoPath = null,
+        string? mediaDirectory = null,
+        string? overallContext = null)
     {
         if (durationSeconds <= 0 && scenes.Count > 0)
         {
@@ -53,13 +61,20 @@ static class SceneKeepPlanner
             durationSeconds = 1;
         }
 
-        var scored = await ScoreAsync(scenes, report, cancellationToken);
+        var scored = await ScoreAsync(scenes, report, cancellationToken, overallContext);
         var keepFlags = SelectKeeps(scored, durationSeconds);
-        var labeled = new List<ScoredScene>(scored.Count);
-        for (var index = 0; index < scored.Count; index++)
-        {
-            labeled.Add(scored[index] with { Keep = keepFlags[index] });
-        }
+        var draft = Label(scored, keepFlags);
+        scored = await RescoreAmbiguousWithVlAsync(
+            draft,
+            durationSeconds,
+            report,
+            cancellationToken,
+            ffmpegPath,
+            videoPath,
+            mediaDirectory,
+            overallContext);
+        keepFlags = SelectKeeps(scored, durationSeconds);
+        var labeled = Label(scored, keepFlags);
 
         var keeps = BuildRanges(labeled, durationSeconds);
         var keepSeconds = keeps.Sum(range => range.Seconds);
@@ -83,10 +98,22 @@ static class SceneKeepPlanner
         return plan;
     }
 
+    static List<ScoredScene> Label(IReadOnlyList<ScoredScene> scored, bool[] keepFlags)
+    {
+        var labeled = new List<ScoredScene>(scored.Count);
+        for (var index = 0; index < scored.Count; index++)
+        {
+            labeled.Add(scored[index] with { Keep = keepFlags[index] });
+        }
+
+        return labeled;
+    }
+
     static async Task<List<ScoredScene>> ScoreAsync(
         IReadOnlyList<TranscriptScene> scenes,
         Action<string> report,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? overallContext)
     {
         var baseline = scenes
             .Select((scene, index) => new ScoredScene(index, scene, HeuristicScore(scene), HeuristicReason(scene), false))
@@ -107,7 +134,7 @@ static class SceneKeepPlanner
             report("Scoring scenes for keep plan...");
             await using var qwen = await QwenSession.StartAsync(report, cancellationToken);
             var answer = await qwen.CompleteAsync(
-                ScorePrompt(baseline),
+                ScorePrompt(baseline, overallContext),
                 ScoreTokens,
                 cancellationToken,
                 "Return only SCENE score lines. No preface.");
@@ -122,6 +149,322 @@ static class SceneKeepPlanner
             report("Could not score with Qwen (" + ex.Message + "). Using heuristic scores.");
             return baseline;
         }
+    }
+
+    static async Task<List<ScoredScene>> RescoreAmbiguousWithVlAsync(
+        IReadOnlyList<ScoredScene> draft,
+        double durationSeconds,
+        Action<string> report,
+        CancellationToken cancellationToken,
+        string? ffmpegPath,
+        string? videoPath,
+        string? mediaDirectory,
+        string? overallContext)
+    {
+        if (draft.Count == 0
+            || string.IsNullOrWhiteSpace(ffmpegPath)
+            || string.IsNullOrWhiteSpace(videoPath)
+            || string.IsNullOrWhiteSpace(mediaDirectory)
+            || !File.Exists(videoPath))
+        {
+            return draft.ToList();
+        }
+
+        var ambiguous = PickAmbiguous(draft, durationSeconds);
+        if (ambiguous.Count == 0)
+        {
+            report("No ambiguous scenes for VL review.");
+            return draft.ToList();
+        }
+
+        try
+        {
+            report(ambiguous.Count == 1
+                ? "Reviewing 1 ambiguous scene with Qwen2.5-VL..."
+                : $"Reviewing {ambiguous.Count} ambiguous scenes with Qwen2.5-VL...");
+            var context = string.IsNullOrWhiteSpace(overallContext)
+                ? BuildVideoContext(draft)
+                : overallContext.Trim();
+            var framesDirectory = Path.Combine(mediaDirectory, "vl_frames");
+            Directory.CreateDirectory(framesDirectory);
+            await using var vl = await QwenVlSession.StartAsync(report, cancellationToken);
+            var updated = draft.ToList();
+            for (var order = 0; order < ambiguous.Count; order++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var index = ambiguous[order];
+                var scene = updated[index];
+                report($"VL review {order + 1}/{ambiguous.Count}: scene {index + 1}...");
+                var frames = await CaptureSceneFramesAsync(
+                    ffmpegPath,
+                    videoPath,
+                    framesDirectory,
+                    scene,
+                    index);
+                if (frames.Count == 0)
+                {
+                    report("No frame captured for scene " + (index + 1) + ". Keeping text score.");
+                    continue;
+                }
+
+                var answer = await vl.CompleteWithImagesAsync(
+                    VlPrompt(context, scene),
+                    frames,
+                    VlScoreTokens,
+                    cancellationToken,
+                    "Return only SCORE: <0-100> | <short reason>");
+                if (!TryParseVlScore(answer, out var score, out var reason))
+                {
+                    report("Could not parse VL score for scene " + (index + 1) + ".");
+                    continue;
+                }
+
+                var blended = (int)Math.Round(0.40 * scene.Score + 0.60 * score);
+                updated[index] = scene with
+                {
+                    Score = Math.Clamp(blended, 0, 100),
+                    Reason = "VL: " + (reason.Length > 0 ? reason : scene.Reason)
+                };
+            }
+
+            return updated;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            report("VL review skipped (" + ex.Message + "). Using text scores.");
+            return draft.ToList();
+        }
+    }
+
+    static List<int> PickAmbiguous(IReadOnlyList<ScoredScene> draft, double durationSeconds)
+    {
+        var selected = new HashSet<int>();
+        var scoreBand = new List<int>();
+        for (var index = 0; index < draft.Count; index++)
+        {
+            var score = draft[index].Score;
+            if (score >= AmbiguousMin && score <= AmbiguousMax)
+            {
+                scoreBand.Add(index);
+            }
+        }
+
+        foreach (var index in scoreBand
+            .OrderBy(index => Math.Abs(draft[index].Score - 50))
+            .ThenByDescending(index => SceneSeconds(draft[index])))
+        {
+            selected.Add(index);
+            if (selected.Count >= MaxVlReviews)
+            {
+                return selected.OrderBy(value => value).ToList();
+            }
+        }
+
+        for (var index = 0; index < draft.Count - 1; index++)
+        {
+            if (draft[index].Keep == draft[index + 1].Keep)
+            {
+                continue;
+            }
+
+            selected.Add(index);
+            selected.Add(index + 1);
+            if (selected.Count >= MaxVlReviews)
+            {
+                return selected.OrderBy(value => value).ToList();
+            }
+        }
+
+        var lengths = draft.Select(SceneSeconds).ToArray();
+        var keptSeconds = draft.Where(scene => scene.Keep).Sum(SceneSeconds);
+        var maxSeconds = durationSeconds * (TargetRatio + Tolerance);
+        var minSeconds = durationSeconds * (TargetRatio - Tolerance);
+
+        foreach (var index in Enumerable.Range(0, draft.Count)
+            .Where(index => !draft[index].Keep)
+            .OrderByDescending(index => draft[index].Score)
+            .ThenByDescending(index => lengths[index]))
+        {
+            if (keptSeconds + lengths[index] > maxSeconds + 1.0)
+            {
+                continue;
+            }
+
+            selected.Add(index);
+            if (selected.Count >= MaxVlReviews)
+            {
+                return selected.OrderBy(value => value).ToList();
+            }
+        }
+
+        foreach (var index in Enumerable.Range(0, draft.Count)
+            .Where(index => draft[index].Keep)
+            .OrderBy(index => draft[index].Score)
+            .ThenByDescending(index => lengths[index]))
+        {
+            if (keptSeconds - lengths[index] < minSeconds - 1.0)
+            {
+                continue;
+            }
+
+            selected.Add(index);
+            if (selected.Count >= MaxVlReviews)
+            {
+                break;
+            }
+        }
+
+        return selected.OrderBy(value => value).ToList();
+    }
+
+    static double SceneSeconds(ScoredScene scene)
+        => Math.Max(0.01, (scene.Scene.End - scene.Scene.Start).TotalSeconds);
+
+    static string BuildVideoContext(IReadOnlyList<ScoredScene> draft)
+    {
+        var parts = draft
+            .OrderByDescending(scene => scene.Score)
+            .ThenBy(scene => scene.Index)
+            .Take(4)
+            .Select(scene =>
+            {
+                var text = string.Join(" ", scene.Scene.Lines.Select(line => line.Text)).Trim();
+                if (text.Length == 0)
+                {
+                    text = "(no speech)";
+                }
+
+                if (text.Length > 120)
+                {
+                    text = text[..120] + "…";
+                }
+
+                return text;
+            })
+            .Where(text => text.Length > 0)
+            .ToList();
+        if (parts.Count == 0)
+        {
+            return "A recorded video being shortened to about half length.";
+        }
+
+        return string.Join(" / ", parts);
+    }
+
+    static async Task<IReadOnlyList<string>> CaptureSceneFramesAsync(
+        string ffmpegPath,
+        string videoPath,
+        string framesDirectory,
+        ScoredScene scene,
+        int sceneIndex)
+    {
+        var start = scene.Scene.Start.TotalSeconds;
+        var end = scene.Scene.End.TotalSeconds;
+        if (end <= start)
+        {
+            end = start + 0.5;
+        }
+
+        var marks = new List<double> { (start + end) / 2d };
+        var span = end - start;
+        if (span >= 4)
+        {
+            marks =
+            [
+                start + span * 0.30,
+                start + span * 0.70
+            ];
+        }
+
+        var paths = new List<string>();
+        for (var index = 0; index < marks.Count; index++)
+        {
+            var path = await FfmpegExtractor.CaptureCoverAsync(
+                ffmpegPath,
+                videoPath,
+                marks[index],
+                Path.GetDirectoryName(framesDirectory)!,
+                sceneIndex * 10 + index + 100);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                // CaptureCoverAsync writes under media/frames; move/copy into vl_frames for clarity.
+                var target = Path.Combine(framesDirectory, $"vl_{sceneIndex:00}_{index:00}.jpg");
+                try
+                {
+                    File.Copy(path, target, overwrite: true);
+                    paths.Add(target);
+                }
+                catch (IOException)
+                {
+                    paths.Add(path);
+                }
+            }
+        }
+
+        return paths;
+    }
+
+    static string VlPrompt(string context, ScoredScene scene)
+    {
+        var window = $"{scene.Scene.Start:hh\\:mm\\:ss}-{scene.Scene.End:hh\\:mm\\:ss}";
+        var transcript = scene.Scene.Lines.Count == 0
+            ? "(no speech)"
+            : string.Join(" ", scene.Scene.Lines.Select(line => line.Text));
+        if (transcript.Length > 280)
+        {
+            transcript = transcript[..280] + "…";
+        }
+
+        return $"""
+            Overall sequence context: {context}
+            Candidate scene {scene.Index + 1} [{window}]
+            Current text score: {scene.Score}
+            Transcript: {transcript}
+
+            Decide if this scene should be KEPT in an edited cut that keeps about 50% of the original.
+            Drop scenes that drift from the overall sequence context, plus awkward, travel-only, black/empty, or redundant visuals.
+            Keep clear actions, places, people, explanations, and results that fit the overall context.
+
+            Return exactly:
+            SCORE: <0-100> | <short reason>
+            """;
+    }
+
+    static bool TryParseVlScore(string answer, out int score, out string reason)
+    {
+        score = 0;
+        reason = "";
+        var match = VlScorePattern().Match(answer);
+        if (!match.Success)
+        {
+            match = Regex.Match(answer, @"(\d{1,3})\s*\|\s*(.+)", RegexOptions.CultureInvariant);
+            if (!match.Success)
+            {
+                return false;
+            }
+
+            if (!int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out score))
+            {
+                return false;
+            }
+
+            reason = match.Groups[2].Value.Trim();
+            score = Math.Clamp(score, 0, 100);
+            return true;
+        }
+
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out score))
+        {
+            return false;
+        }
+
+        reason = match.Groups[2].Success ? match.Groups[2].Value.Trim() : "";
+        score = Math.Clamp(score, 0, 100);
+        return true;
     }
 
     static List<ScoredScene> MergeScores(IReadOnlyList<ScoredScene> baseline, string answer)
@@ -428,7 +771,7 @@ static class SceneKeepPlanner
         return hits >= 2 && chars < 80;
     }
 
-    static string ScorePrompt(IReadOnlyList<ScoredScene> scenes)
+    static string ScorePrompt(IReadOnlyList<ScoredScene> scenes, string? overallContext)
     {
         var body = new StringBuilder();
         for (var index = 0; index < scenes.Count; index++)
@@ -450,11 +793,17 @@ static class SceneKeepPlanner
             body.AppendLine(transcript);
         }
 
+        var contextBlock = string.IsNullOrWhiteSpace(overallContext)
+            ? "Overall sequence context: (single video)"
+            : "Overall sequence context:\n" + overallContext.Trim();
+
         return $"""
             Score each video scene for an edited cut that keeps about 50% of the original.
-            Prefer preserving important explanations, actions, places, people, results, and numbers.
-            Lower scores for silence, repetition, filler, travel-only, or black/empty moments.
+            Prefer preserving important explanations, actions, places, people, results, and numbers that fit the overall sequence.
+            Lower scores for silence, repetition, filler, travel-only, black/empty moments, or scenes that drift off the overall context.
             Bias toward keeping useful content when unsure.
+
+            {contextBlock}
 
             Return one line per scene in this exact format and nothing else:
             SCENE <n>: <0-100> | <short reason>
@@ -527,5 +876,9 @@ static class SceneKeepPlanner
 
     static Regex SceneScorePattern() => new(
         @"SCENE\s*(\d+)\s*:\s*(\d{1,3})(?:\s*\|\s*(.+))?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static Regex VlScorePattern() => new(
+        @"SCORE\s*:\s*(\d{1,3})(?:\s*\|\s*(.+))?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 }

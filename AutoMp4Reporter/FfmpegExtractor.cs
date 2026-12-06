@@ -213,6 +213,122 @@ static class FfmpegExtractor
         return (false, error);
     }
 
+    public static async Task<(bool Success, string Error)> ConcatVideosAsync(
+        string ffmpegPath,
+        IReadOnlyList<string> videoPaths,
+        string outputPath,
+        Action<string> report)
+    {
+        var inputs = videoPaths
+            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            .Select(Path.GetFullPath)
+            .ToList();
+        if (inputs.Count == 0)
+        {
+            return (false, "There were no videos to join.");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
+        if (inputs.Count == 1)
+        {
+            File.Copy(inputs[0], outputPath, overwrite: true);
+            return (true, "");
+        }
+
+        var probes = new List<VideoProbe>(inputs.Count);
+        foreach (var path in inputs)
+        {
+            probes.Add(await ProbeAsync(ffmpegPath, path));
+        }
+
+        var filter = BuildConcatFilter(probes);
+        var args = new List<string> { "-hide_banner", "-y" };
+        foreach (var path in inputs)
+        {
+            args.Add("-i");
+            args.Add(path);
+        }
+
+        args.AddRange(
+        [
+            "-filter_complex", filter,
+            "-map", "[v]",
+            "-map", "[a]",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "160k",
+            "-movflags", "+faststart",
+            outputPath
+        ]);
+
+        report(inputs.Count == 1
+            ? "Saving edited video..."
+            : "Joining " + inputs.Count + " edited videos in list order...");
+        var result = await RunAsync(ffmpegPath, args.ToArray());
+        if (result.ExitCode == 0 && File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+        {
+            return (true, "");
+        }
+
+        try
+        {
+            if (File.Exists(outputPath))
+            {
+                File.Delete(outputPath);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        var error = result.Error.Trim();
+        if (error.Length == 0)
+        {
+            error = "ffmpeg could not join the edited videos.";
+        }
+        else if (error.Length > 800)
+        {
+            error = error[^800..];
+        }
+
+        return (false, error);
+    }
+
+    static string BuildConcatFilter(IReadOnlyList<VideoProbe> probes)
+    {
+        var filter = new StringBuilder();
+        var concat = new StringBuilder();
+        for (var index = 0; index < probes.Count; index++)
+        {
+            var duration = Math.Max(0.1, probes[index].DurationSeconds);
+            var durationText = Stamp(duration);
+            filter.Append(CultureInfo.InvariantCulture,
+                $"[{index}:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{index}];");
+            if (probes[index].HasAudio)
+            {
+                filter.Append(CultureInfo.InvariantCulture,
+                    $"[{index}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}];");
+            }
+            else
+            {
+                filter.Append(CultureInfo.InvariantCulture,
+                    $"anullsrc=channel_layout=stereo:sample_rate=44100,atrim=0:{durationText},asetpts=PTS-STARTPTS[a{index}];");
+            }
+
+            concat.Append(CultureInfo.InvariantCulture, $"[v{index}][a{index}]");
+        }
+
+        concat.Append(CultureInfo.InvariantCulture, $"concat=n={probes.Count}:v=1:a=1[v][a]");
+        filter.Append(concat);
+        return filter.ToString();
+    }
+
     static string BuildKeepFilter(IReadOnlyList<KeepRange> keeps, bool hasAudio)
     {
         var filter = new StringBuilder();

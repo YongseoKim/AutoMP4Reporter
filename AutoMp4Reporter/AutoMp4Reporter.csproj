@@ -60,4 +60,9 @@
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Resource Include="Assets\template1-article.jpg" />
+    <Resource Include="Assets\template2-card.jpg" />
+  </ItemGroup>
+
 </Project>

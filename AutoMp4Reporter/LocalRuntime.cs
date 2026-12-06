@@ -9,6 +9,8 @@ static class LocalRuntime
     const string Release = "b11193";
     const string VulkanZipUrl = $"https://github.com/ggml-org/llama.cpp/releases/download/{Release}/llama-{Release}-bin-win-vulkan-x64.zip";
     const string QwenUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf";
+    const string QwenVlUrl = "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf";
+    const string QwenVlMmprojUrl = "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf";
     const string ClipTextUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/text_model_quantized.onnx";
     const string ClipVisionUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx";
     const string ClipVocabUrl = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/vocab.json";
@@ -26,6 +28,10 @@ static class LocalRuntime
     public static string WhisperModelPath => Path.Combine(Root, "ggml-large-v3.bin");
 
     public static string QwenModelPath => Path.Combine(Root, "qwen2.5-3b-instruct-q4_k_m.gguf");
+
+    public static string QwenVlModelPath => Path.Combine(Root, "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf");
+
+    public static string QwenVlMmprojPath => Path.Combine(Root, "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf");
 
     public static string ClipDirectory => Path.Combine(Root, "clip");
 
@@ -66,6 +72,22 @@ static class LocalRuntime
 
         report("Downloading Qwen2.5-3B-Instruct...");
         await DownloadAsync(QwenUrl, QwenModelPath, report, cancellationToken);
+    }
+
+    public static async Task EnsureQwenVlAsync(Action<string> report, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(Root);
+        if (!File.Exists(QwenVlModelPath))
+        {
+            report("Downloading Qwen2.5-VL-3B-Instruct...");
+            await DownloadAsync(QwenVlUrl, QwenVlModelPath, report, cancellationToken);
+        }
+
+        if (!File.Exists(QwenVlMmprojPath))
+        {
+            report("Downloading Qwen2.5-VL projector...");
+            await DownloadAsync(QwenVlMmprojUrl, QwenVlMmprojPath, report, cancellationToken);
+        }
     }
 
     public static async Task EnsureClipAsync(Action<string> report, CancellationToken cancellationToken)

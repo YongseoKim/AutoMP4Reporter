@@ -21,7 +21,8 @@ static class ReportWriter
         IReadOnlyList<TranscriptScene> scenes,
         string reportLanguage,
         Action<string> report,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? overallContext = null)
     {
         var language = LanguageName(reportLanguage);
         var languageRule = LanguageRule(language);
@@ -36,7 +37,7 @@ static class ReportWriter
                 : new TranscriptScene(TimeSpan.Zero, TimeSpan.FromSeconds(1), []);
             var source = await SceneSourceAsync(qwen, scene, language, languageRule, report, cancellationToken);
             var answer = await qwen.CompleteAsync(
-                SectionPrompt(source, language, index, count, sections, scene),
+                SectionPrompt(source, language, index, count, sections, scene, overallContext),
                 ParagraphTokens,
                 cancellationToken,
                 languageRule);
@@ -106,7 +107,8 @@ static class ReportWriter
         int index,
         int count,
         IReadOnlyList<ReportSection> written,
-        TranscriptScene scene)
+        TranscriptScene scene,
+        string? overallContext)
     {
         var focus = count == 1
             ? "Cover this whole video scene in one section."
@@ -122,11 +124,19 @@ static class ReportWriter
                 "\n\n",
                 written.Select(section => $"TITLE: {section.Title}\nBODY: {section.Body}"));
         var window = $"{scene.Start:hh\\:mm\\:ss} - {scene.End:hh\\:mm\\:ss}";
+        var contextBlock = string.IsNullOrWhiteSpace(overallContext)
+            ? ""
+            : $"""
+
+            Overall multi-video context in upload order:
+            {overallContext.Trim()}
+            Keep continuity with that sequence. Do not invent events from other videos.
+            """;
         return $"""
             Write section {index + 1} of {count} of a video report in {language}.
-            This section corresponds to one visual scene change window: {window}.
+            This section corresponds to one automatic paragraph from a visual scene change window: {window}.
             The transcript language does not matter. The section itself must be in {language}.
-            {focus}
+            {focus}{contextBlock}
             Return exactly this format and nothing else:
             TITLE: <short headline, max 18 words, no bullet, no period at the end>
             BODY: <one paragraph of prose>

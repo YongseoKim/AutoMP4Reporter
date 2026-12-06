@@ -9,93 +9,654 @@
         WindowStartupLocation="CenterScreen"
         PreviewMouseLeftButtonDown="Window_PreviewMouseLeftButtonDown"
         PreviewKeyDown="Window_PreviewKeyDown"
-        Background="#EEF1F4"
-        FontFamily="Segoe UI"
+        Background="{StaticResource BgApp}"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
         MinWidth="1280"
-        MinHeight="640">
+        MinHeight="720">
     <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="420"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="28"/>
+        </Grid.RowDefinitions>
 
-        <Border Grid.Column="0" Background="White" BorderBrush="#E2E6EA" BorderThickness="0,0,1,0" Padding="28,32">
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Bottom">
-                    <Button Name="btnPlanClips" Content="Edit Clips" Height="40" Margin="0,0,0,8" FontSize="15" Click="PlanClips_Click"/>
-                    <Button Name="btnSubtitles" Content="Add Subtitles" Height="40" Margin="0,0,0,8" FontSize="15" Click="Subtitles_Click"/>
-                    <Grid Height="48">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button Name="btnCreateReport" Content="Write Text" FontSize="15" Click="CreateReport_Click"/>
-                        <Button Name="btnCreatePpt" Grid.Column="2" Content="Create PPT" FontSize="15" Click="CreatePpt_Click"/>
-                    </Grid>
+        <!-- Top chrome -->
+        <Border Grid.Row="0" Background="{StaticResource BgPanel}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1">
+            <Grid Margin="16,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource Accent}" Margin="0,0,10,0"/>
+                    <TextBlock Text="AutoMP4Reporter"
+                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimary}"
+                               VerticalAlignment="Center"/>
+                    <Border Width="1" Height="16" Background="{StaticResource BorderStrong}" Margin="14,0"/>
+                    <TextBlock Text="VIDEO WORKSPACE"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Foreground="{StaticResource TextMuted}"
+                               VerticalAlignment="Center"/>
                 </StackPanel>
-                <TextBlock Name="txtStatus" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,0,0,16" FontSize="14" Foreground="#4B5563" Text="Choose a video, then create a report or add subtitles."/>
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <StackPanel>
-                    <TextBlock Text="Upload Video" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
-                    <Grid Margin="0,0,0,22">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBox Name="txtVideoPath" Height="36" VerticalContentAlignment="Center" FontSize="14" Padding="8,0" Text="mp4 file"/>
-                        <Button Grid.Column="1" Content="File" Width="64" Height="36" Margin="8,0,0,0" FontSize="14" Click="Button_Click"/>
-                        <Button Name="btnPhone" Grid.Column="2" Content="Phone" Width="72" Height="36" Margin="8,0,0,0" FontSize="14" Click="Phone_Click"/>
-                    </Grid>
 
-                    <TextBlock Text="Language" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
-                    <ComboBox Name="cboLanguage" Height="36" Margin="0,0,0,22" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
-                        <ComboBoxItem Content="English"/>
-                        <ComboBoxItem Content="中文"/>
-                        <ComboBoxItem Content="한국어"/>
-                    </ComboBox>
-
-                    <TextBlock Text="Template" FontSize="14" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,8"/>
-                    <ComboBox Name="cboTemplate" Height="36" Margin="0,0,0,8" FontSize="14" SelectedIndex="0" VerticalContentAlignment="Center">
-                        <ComboBoxItem Content="Template 1"/>
-                        <ComboBoxItem Content="Template 2"/>
-                    </ComboBox>
-                    <TextBlock Text="Paragraphs are set automatically from scene changes." FontSize="12" Foreground="#6B7280" TextWrapping="Wrap"/>
-                    <Border Name="phonePanel" Visibility="Collapsed" Margin="0,22,0,8" Background="#F8FAFC" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="8" Padding="16">
-                        <StackPanel>
-                            <Image Name="imgQr" Width="220" Height="220" HorizontalAlignment="Center" Stretch="Uniform"/>
-                            <TextBlock Name="txtPhoneUrl" TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0" FontSize="12" Foreground="#4B5563"/>
-                        </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{StaticResource AccentSoft}"
+                            BorderBrush="{StaticResource AccentDim}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="8,3"
+                            Margin="0,0,10,0">
+                        <TextBlock Text="LOCAL"
+                                   FontSize="10"
+                                   FontWeight="Bold"
+                                   Foreground="{StaticResource Accent}"/>
                     </Border>
+                    <TextBlock Text="MP4 · Report · Subtitles"
+                               FontSize="11"
+                               Foreground="{StaticResource TextMuted}"
+                               VerticalAlignment="Center"/>
                 </StackPanel>
-                </ScrollViewer>
-            </DockPanel>
+            </Grid>
         </Border>
 
-        <Grid Grid.Column="1" Background="#E6E9EE">
-            <TextBlock Name="txtPlaceholder" Text="The report preview will appear here." HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="48" FontSize="18" Foreground="#6B7280"/>
-            <ScrollViewer Name="previewScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <Grid Width="{Binding ViewportWidth, ElementName=previewScroll}" Margin="0,28,0,0">
-                    <Border Background="White" Width="760" HorizontalAlignment="Center" MinHeight="1056" Padding="72,64" Margin="0,0,0,28">
-                        <Border.Effect>
-                            <DropShadowEffect BlurRadius="28" ShadowDepth="2" Opacity="0.16" Color="#000000"/>
-                        </Border.Effect>
-                        <StackPanel Name="previewContent"/>
+        <!-- Main workspace -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="340" MinWidth="300"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left tool rail -->
+            <Border Grid.Column="0"
+                    Background="{StaticResource BgPanel}"
+                    BorderBrush="{StaticResource BorderSubtle}"
+                    BorderThickness="0,0,1,0">
+                <DockPanel Margin="14,14,14,12">
+                    <!-- Page panels swap here -->
+                    <DockPanel>
+                        <!-- HOME -->
+                        <DockPanel Name="homePage">
+                            <StackPanel DockPanel.Dock="Bottom">
+                                <TextBlock Style="{StaticResource ChromeLabel}" Text="WORKFLOW" Margin="2,0,0,8"/>
+                                <Button Name="btnGoText"
+                                        Style="{StaticResource ModeButton}"
+                                        Content="Text Report"
+                                        Height="44"
+                                        Margin="0,0,0,8"
+                                        IsEnabled="False"
+                                        Click="GoText_Click"/>
+                                <Button Name="btnGoVideo"
+                                        Style="{StaticResource ModeButton}"
+                                        Content="Video Edit"
+                                        Height="44"
+                                        IsEnabled="False"
+                                        Click="GoVideo_Click"/>
+                            </StackPanel>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource SectionTitle}" Text="Media Bin" Margin="0,0,0,4"/>
+                                    <TextBlock Style="{StaticResource BodyHint}"
+                                               Text="Import clips, then open Text or Video workflow."
+                                               Margin="0,0,0,14"/>
+
+                                    <TextBlock Style="{StaticResource ChromeLabel}" Text="IMPORT"/>
+                                    <Grid Margin="0,0,0,14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="8"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Style="{StaticResource EditorButton}"
+                                                Content="Open File"
+                                                Height="38"
+                                                Click="Button_Click"/>
+                                        <Button Name="btnPhone"
+                                                Grid.Column="2"
+                                                Style="{StaticResource EditorButton}"
+                                                Content="From Phone"
+                                                Height="38"
+                                                Click="Phone_Click"/>
+                                    </Grid>
+
+                                    <Border Name="videoListPanel"
+                                            Background="{StaticResource BgElevated}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="10"
+                                            MinHeight="220">
+                                        <DockPanel>
+                                            <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+                                                <TextBlock Style="{StaticResource ChromeLabel}"
+                                                           Text="SEQUENCE"
+                                                           Margin="0"/>
+                                                <TextBlock Text="list order = cut order"
+                                                           FontSize="10"
+                                                           Foreground="{StaticResource TextMuted}"
+                                                           HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center"/>
+                                            </Grid>
+
+                                            <TextBlock Name="txtVideoListEmpty"
+                                                       Text="Drop zone empty.&#x0a;Use Open File or From Phone."
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource TextMuted}"
+                                                       TextWrapping="Wrap"
+                                                       TextAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       HorizontalAlignment="Center"
+                                                       Margin="8,28"/>
+
+                                            <ListBox Name="lstVideos"
+                                                     BorderThickness="0"
+                                                     Background="Transparent"
+                                                     Visibility="Collapsed"
+                                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                     SelectionChanged="Videos_SelectionChanged">
+                                                <ListBox.ItemContainerStyle>
+                                                    <Style TargetType="ListBoxItem">
+                                                        <Setter Property="Padding" Value="0"/>
+                                                        <Setter Property="Margin" Value="0,0,0,6"/>
+                                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                                        <Setter Property="Template">
+                                                            <Setter.Value>
+                                                                <ControlTemplate TargetType="ListBoxItem">
+                                                                    <Border Name="row"
+                                                                            Background="{StaticResource BgInput}"
+                                                                            BorderBrush="{StaticResource BorderSubtle}"
+                                                                            BorderThickness="1"
+                                                                            CornerRadius="6"
+                                                                            Padding="10,9"
+                                                                            SnapsToDevicePixels="True">
+                                                                        <ContentPresenter/>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="row" Property="BorderBrush" Value="{StaticResource BorderStrong}"/>
+                                                                            <Setter TargetName="row" Property="Background" Value="{StaticResource BgHover}"/>
+                                                                        </Trigger>
+                                                                        <Trigger Property="IsSelected" Value="True">
+                                                                            <Setter TargetName="row" Property="Background" Value="{StaticResource BgSelected}"/>
+                                                                            <Setter TargetName="row" Property="BorderBrush" Value="{StaticResource AccentDim}"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </Style>
+                                                </ListBox.ItemContainerStyle>
+                                                <ListBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Width="28" Height="28"
+                                                                    CornerRadius="4"
+                                                                    Background="#10141C"
+                                                                    BorderBrush="{StaticResource BorderSubtle}"
+                                                                    BorderThickness="1"
+                                                                    Margin="0,0,10,0">
+                                                                <TextBlock Text="▶"
+                                                                           FontSize="10"
+                                                                           Foreground="{StaticResource Accent}"
+                                                                           HorizontalAlignment="Center"
+                                                                           VerticalAlignment="Center"/>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding FileName}"
+                                                                           FontSize="12"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{StaticResource TextPrimary}"
+                                                                           TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Directory}"
+                                                                           FontSize="10"
+                                                                           Foreground="{StaticResource TextMuted}"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           Margin="0,2,0,0"/>
+                                                            </StackPanel>
+                                                            <Button Grid.Column="2"
+                                                                    Style="{StaticResource GhostButton}"
+                                                                    Content="✕"
+                                                                    Width="28"
+                                                                    Height="28"
+                                                                    FontSize="11"
+                                                                    Padding="0"
+                                                                    Margin="8,0,0,0"
+                                                                    VerticalAlignment="Center"
+                                                                    Foreground="{StaticResource TextSecondary}"
+                                                                    Click="RemoveVideo_Click"
+                                                                    Tag="{Binding}"
+                                                                    ToolTip="Remove from bin"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ListBox.ItemTemplate>
+                                            </ListBox>
+                                        </DockPanel>
+                                    </Border>
+
+                                    <Border Name="phonePanel"
+                                            Visibility="Collapsed"
+                                            Margin="0,14,0,0"
+                                            Background="{StaticResource BgElevated}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="14">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource ChromeLabel}" Text="PHONE LINK" Margin="0,0,0,10"/>
+                                            <Border Background="White"
+                                                    CornerRadius="6"
+                                                    Padding="10"
+                                                    HorizontalAlignment="Center">
+                                                <Image Name="imgQr"
+                                                       Width="180"
+                                                       Height="180"
+                                                       Stretch="Uniform"/>
+                                            </Border>
+                                            <TextBlock Name="txtPhoneUrl"
+                                                       TextWrapping="Wrap"
+                                                       TextAlignment="Center"
+                                                       Margin="0,12,0,0"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource TextSecondary}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+
+                        <!-- TEXT -->
+                        <DockPanel Name="textPage" Visibility="Collapsed">
+                            <StackPanel DockPanel.Dock="Bottom">
+                                <Button Name="btnCreateText"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Content="Create Text"
+                                        Height="44"
+                                        Click="CreateReport_Click"/>
+                            </StackPanel>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <Button Name="btnBackText"
+                                            Style="{StaticResource GhostButton}"
+                                            Content="← Back to Media"
+                                            Height="34"
+                                            HorizontalAlignment="Left"
+                                            Padding="12,0"
+                                            Margin="0,0,0,18"
+                                            Click="Back_Click"/>
+
+                                    <TextBlock Style="{StaticResource SectionTitle}" Text="Text Report" Margin="0,0,0,4"/>
+                                    <TextBlock Style="{StaticResource BodyHint}"
+                                               Text="Each clip is analyzed in bin order. Scene breaks become paragraphs, then merge into one document."
+                                               Margin="0,0,0,18"/>
+
+                                    <TextBlock Style="{StaticResource ChromeLabel}" Text="LANGUAGE"/>
+                                    <ComboBox Name="cboLanguage"
+                                              Style="{StaticResource EditorCombo}"
+                                              Margin="0,0,0,16"
+                                              SelectedIndex="0">
+                                        <ComboBoxItem Content="English"/>
+                                        <ComboBoxItem Content="中文"/>
+                                        <ComboBoxItem Content="한국어"/>
+                                    </ComboBox>
+
+                                    <TextBlock Style="{StaticResource ChromeLabel}" Text="TEMPLATE"/>
+                                    <ComboBox Name="cboTemplate"
+                                              Style="{StaticResource EditorCombo}"
+                                              Margin="0,0,0,10"
+                                              SelectedIndex="0"
+                                              SelectionChanged="Template_SelectionChanged">
+                                        <ComboBoxItem Content="Template 1"/>
+                                        <ComboBoxItem Content="Template 2"/>
+                                    </ComboBox>
+
+                                    <Border Background="{StaticResource BgElevated}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="10"
+                                            Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <TextBlock Style="{StaticResource ChromeLabel}"
+                                                           Text="LAYOUT PREVIEW"
+                                                           Margin="0"/>
+                                                <TextBlock Name="txtTemplatePreviewHint"
+                                                           Text="Article · title → image → body"
+                                                           FontSize="10"
+                                                           Foreground="{StaticResource TextMuted}"
+                                                           HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <Border Background="#0E1117"
+                                                    CornerRadius="6"
+                                                    BorderBrush="{StaticResource BorderSubtle}"
+                                                    BorderThickness="1"
+                                                    Padding="8"
+                                                    HorizontalAlignment="Stretch">
+                                                <Image Name="imgTemplatePreview"
+                                                       Source="pack://application:,,,/Assets/template1-article.jpg"
+                                                       Stretch="Uniform"
+                                                       MaxHeight="220"
+                                                       HorizontalAlignment="Center"
+                                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+
+                        <!-- VIDEO -->
+                        <DockPanel Name="videoPage" Visibility="Collapsed">
+                            <StackPanel DockPanel.Dock="Bottom">
+                                <Button Name="btnPlanClips"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Content="Prepare Edit"
+                                        Height="44"
+                                        Click="PlanClips_Click"/>
+                            </StackPanel>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <Button Name="btnBackVideo"
+                                            Style="{StaticResource GhostButton}"
+                                            Content="← Back to Media"
+                                            Height="34"
+                                            HorizontalAlignment="Left"
+                                            Padding="12,0"
+                                            Margin="0,0,0,18"
+                                            Click="Back_Click"/>
+
+                                    <TextBlock Style="{StaticResource SectionTitle}" Text="Video Edit" Margin="0,0,0,4"/>
+                                    <TextBlock Style="{StaticResource BodyHint}"
+                                               Text="Like Text: find core scenes, write short explanatory captions in the selected language, burn them as subtitles, then mark DROP ranges for review."
+                                               Margin="0,0,0,18"/>
+
+                                    <TextBlock Style="{StaticResource ChromeLabel}" Text="LANGUAGE"/>
+                                    <ComboBox Name="cboVideoLanguage"
+                                              Style="{StaticResource EditorCombo}"
+                                              Margin="0,0,0,16"
+                                              SelectedIndex="0">
+                                        <ComboBoxItem Content="English"/>
+                                        <ComboBoxItem Content="中文"/>
+                                        <ComboBoxItem Content="한국어"/>
+                                    </ComboBox>
+
+                                    <Border Background="{StaticResource BgElevated}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="12"
+                                            Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource ChromeLabel}" Text="PIPELINE" Margin="0,0,0,10"/>
+                                            <TextBlock Text="1  Score scenes · keep core parts" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="2  Write captions on KEEP scenes" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="3  Burn captions · review · Confirm Cut" FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Background="{StaticResource BgElevated}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="12">
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource ChromeLabel}" Text="TIMELINE LEGEND" Margin="0,0,0,10"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                <Border Width="14" Height="8" CornerRadius="2" Background="#2FCB8B" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="KEEP" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border Width="14" Height="8" CornerRadius="2" Background="#5B6475" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="DROP" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </DockPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Viewer / canvas -->
+            <Grid Grid.Column="1" Background="{StaticResource BgApp}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0">
+                    <!-- Video monitor -->
+                    <Border Name="videoPanel"
+                            Visibility="Collapsed"
+                            Margin="18,16,18,8"
+                            Background="{StaticResource BgPanel}"
+                            BorderBrush="{StaticResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                        <Grid Margin="14">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="2,0,2,10">
+                                <TextBlock Text="PREVIEW"
+                                           Style="{StaticResource ChromeLabel}"
+                                           Margin="0"/>
+                                <TextBlock Text="Source · Scrub · Cut ranges"
+                                           FontSize="11"
+                                           Foreground="{StaticResource TextMuted}"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+
+                            <Border Grid.Row="1"
+                                    Background="{StaticResource MonitorBg}"
+                                    CornerRadius="8"
+                                    ClipToBounds="True"
+                                    BorderBrush="#07090D"
+                                    BorderThickness="1">
+                                <Viewbox Stretch="Uniform" StretchDirection="Both">
+                                    <Border Background="#05070B" Width="1280" Height="720">
+                                        <MediaElement Name="sourcePlayer"
+                                                      LoadedBehavior="Manual"
+                                                      UnloadedBehavior="Manual"
+                                                      Stretch="Uniform"
+                                                      ScrubbingEnabled="True"
+                                                      MediaOpened="SourcePlayer_MediaOpened"
+                                                      MediaEnded="SourcePlayer_MediaEnded"/>
+                                    </Border>
+                                </Viewbox>
+                            </Border>
+
+                            <StackPanel Grid.Row="2" Margin="0,12,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Button Name="btnSourcePlay"
+                                            Style="{StaticResource EditorButton}"
+                                            Content="Play"
+                                            Width="78"
+                                            Height="34"
+                                            Click="SourcePlay_Click"/>
+
+                                    <Grid Grid.Column="1" Margin="12,0" VerticalAlignment="Center" MinHeight="28">
+                                        <Canvas Name="dropTrack" Height="10" VerticalAlignment="Center" SizeChanged="DropTrack_SizeChanged"/>
+                                        <Slider Name="sourceSeek"
+                                                Style="{StaticResource TimelineSlider}"
+                                                VerticalAlignment="Center"
+                                                Maximum="1"
+                                                PreviewMouseLeftButtonDown="SourceSeek_PreviewMouseLeftButtonDown"
+                                                PreviewMouseLeftButtonUp="SourceSeek_PreviewMouseLeftButtonUp"
+                                                ValueChanged="SourceSeek_ValueChanged"/>
+                                    </Grid>
+
+                                    <TextBlock Name="txtSourceTime"
+                                               Grid.Column="2"
+                                               VerticalAlignment="Center"
+                                               FontFamily="Cascadia Mono, Consolas, Segoe UI"
+                                               FontSize="12"
+                                               Foreground="{StaticResource TextSecondary}"
+                                               Text="00:00:00 / 00:00:00"/>
+                                </Grid>
+
+                                <TextBlock Name="txtVideoHint"
+                                           Margin="0,10,0,0"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextMuted}"
+                                           TextWrapping="Wrap"
+                                           Text=""/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- Empty state -->
+                    <StackPanel Name="placeholderHost"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="48">
+                        <Border Width="56" Height="56"
+                                CornerRadius="12"
+                                Background="{StaticResource BgElevated}"
+                                BorderBrush="{StaticResource BorderSubtle}"
+                                BorderThickness="1"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,16">
+                            <TextBlock Text="▶"
+                                       FontSize="18"
+                                       Foreground="{StaticResource Accent}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock Name="txtPlaceholder"
+                                   Text="Upload a video to preview it here."
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   FontSize="15"
+                                   Foreground="{StaticResource TextSecondary}"
+                                   MaxWidth="360"/>
+                    </StackPanel>
+
+                    <!-- Document preview -->
+                    <ScrollViewer Name="previewScroll"
+                                  Visibility="Collapsed"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto"
+                                  Background="#161922">
+                        <Grid Width="{Binding ViewportWidth, ElementName=previewScroll}" Margin="0,24,0,0">
+                            <Border Background="#F7F4EE"
+                                    Width="760"
+                                    HorizontalAlignment="Center"
+                                    MinHeight="1056"
+                                    Padding="72,64"
+                                    Margin="0,0,0,28"
+                                    CornerRadius="2">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="40" ShadowDepth="8" Opacity="0.45" Color="#000000"/>
+                                </Border.Effect>
+                                <StackPanel Name="previewContent"/>
+                            </Border>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- Rewrite dock -->
+                    <Border Name="rewritePanel"
+                            Visibility="Collapsed"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Bottom"
+                            Margin="56,0,56,28">
+                        <Border Background="{StaticResource BgPanel}"
+                                BorderBrush="{StaticResource AccentDim}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,14">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.35" Color="#000000"/>
+                            </Border.Effect>
+                            <StackPanel>
+                                <TextBlock Name="txtRewriteHint"
+                                           TextWrapping="Wrap"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextSecondary}"
+                                           Margin="0,0,0,8"/>
+                                <TextBox Name="txtRewritePrompt"
+                                         Style="{StaticResource EditorTextBox}"
+                                         Height="36"
+                                         PreviewKeyDown="RewritePrompt_PreviewKeyDown"/>
+                            </StackPanel>
+                        </Border>
                     </Border>
                 </Grid>
-            </ScrollViewer>
-            <Border Name="rewritePanel" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="80,0,80,36">
-                <Border Background="White" BorderBrush="#E5E7EB" BorderThickness="1" CornerRadius="10" Padding="16,14">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="20" ShadowDepth="2" Opacity="0.16" Color="#000000"/>
-                    </Border.Effect>
-                    <StackPanel>
-                        <TextBlock Name="txtRewriteHint" TextWrapping="Wrap" FontSize="12" Foreground="#6B7280" Margin="0,0,0,8"/>
-                        <TextBox Name="txtRewritePrompt" Height="36" FontSize="14" VerticalContentAlignment="Center" Padding="8,0" PreviewKeyDown="RewritePrompt_PreviewKeyDown"/>
-                    </StackPanel>
+
+                <!-- Confirm strip -->
+                <Border Grid.Row="1"
+                        Name="confirmBar"
+                        Visibility="Collapsed"
+                        Background="{StaticResource BgPanel}"
+                        BorderBrush="{StaticResource BorderSubtle}"
+                        BorderThickness="0,1,0,0"
+                        Padding="18,12">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="8" Height="8" CornerRadius="4" Background="{StaticResource Accent}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Core captions burned — review DROP ranges, then Confirm Cut to remove them."
+                                       FontSize="12"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button Name="btnConfirmEdit"
+                                Style="{StaticResource PrimaryButton}"
+                                Content="Confirm Cut"
+                                Height="40"
+                                Width="148"
+                                HorizontalAlignment="Right"
+                                IsEnabled="False"
+                                Click="ConfirmEdit_Click"/>
+                    </Grid>
                 </Border>
-            </Border>
+            </Grid>
         </Grid>
+
+        <!-- Status bar -->
+        <Border Grid.Row="2"
+                Background="#0E1117"
+                BorderBrush="{StaticResource BorderSubtle}"
+                BorderThickness="0,1,0,0">
+            <Grid Margin="16,0">
+                <TextBlock Name="txtStatus"
+                           VerticalAlignment="Center"
+                           FontSize="11"
+                           Foreground="{StaticResource TextMuted}"
+                           TextTrimming="CharacterEllipsis"
+                           Text="Upload a video to begin."/>
+                <TextBlock Text="AutoMP4Reporter"
+                           HorizontalAlignment="Right"
+                           VerticalAlignment="Center"
+                           FontSize="10"
+                           Foreground="#4A5160"/>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

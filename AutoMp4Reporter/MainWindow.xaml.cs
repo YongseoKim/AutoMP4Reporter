@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -6,8 +7,30 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ShapeRectangle = System.Windows.Shapes.Rectangle;
 
 namespace AutoMp4Reporter;
+
+enum AppPage
+{
+    Home,
+    Text,
+    Video
+}
+
+sealed class UploadedVideo
+{
+    public UploadedVideo(string path)
+    {
+        Path = System.IO.Path.GetFullPath(path);
+        FileName = System.IO.Path.GetFileName(Path);
+        Directory = System.IO.Path.GetDirectoryName(Path) ?? "";
+    }
+
+    public string Path { get; }
+    public string FileName { get; }
+    public string Directory { get; }
+}
 
 /// <summary>
 /// Interaction logic for MainWindow.xaml
@@ -16,7 +39,12 @@ public partial class MainWindow : Window
 {
     string? reportPath;
     string? sourceVideoPath;
+    string? editedVideoPath;
     string? mediaDirectory;
+    SceneKeepPlan? keepPlan;
+    bool keepPlanHasAudio;
+    List<VideoEditJob>? editJobs;
+    AppPage currentPage = AppPage.Home;
     bool loadingDocument;
     bool rewriting;
     PhoneReceiver? phoneServer;
@@ -26,10 +54,17 @@ public partial class MainWindow : Window
     string rewriteSelected = "";
     MediaElement? previewPlayer;
     DispatcherTimer? previewTimer;
+    DispatcherTimer? sourceTimer;
     TextBlock? previewTimeLabel;
     IReadOnlyList<KeepRange> previewKeeps = [];
     bool previewPlayingKeeps;
     bool previewIsPlaying;
+    bool sourceIsPlaying;
+    bool sourceSeekDragging;
+    bool uiReady;
+    bool selectingVideo;
+    string? loadedSourcePath;
+    readonly ObservableCollection<UploadedVideo> uploadedVideos = [];
 
     readonly record struct PreparedSpeech(
         string Ffmpeg,
@@ -40,11 +75,18 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        sourceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        sourceTimer.Tick += (_, _) => UpdateSourcePlayback();
+        lstVideos.ItemsSource = uploadedVideos;
+        uiReady = true;
         Closed += (_, _) =>
         {
+            StopSourcePlayer();
             StopPreviewPlayer();
             phoneServer?.Dispose();
         };
+        ShowPage(AppPage.Home);
+        RefreshVideoListPanel();
     }
 
     private async void Phone_Click(object sender, RoutedEventArgs e)
@@ -54,9 +96,9 @@ public partial class MainWindow : Window
         {
             phoneServer ??= await PhoneReceiver.StartAsync(path =>
             {
-                _ = Dispatcher.InvokeAsync(async () =>
+                _ = Dispatcher.InvokeAsync(() =>
                 {
-                    txtVideoPath.Text = path;
+                    AddUploadedVideos([path], selectLast: true);
                     txtStatus.Text = "Video received from the phone.";
                 });
             });
@@ -78,59 +120,434 @@ public partial class MainWindow : Window
 
     private void Button_Click(object sender, RoutedEventArgs e)
     {
-        Microsoft.Win32.OpenFileDialog openFileDialog = new Microsoft.Win32.OpenFileDialog();
-
-        string videoPath = System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyVideos);
-        openFileDialog.InitialDirectory = videoPath;
-
-        openFileDialog.Filter = "Video File (*.mp4;*.avi;*.mkv)|*.mp4;*.avi;*.mkv|all files (*.*)|*.*";
-        openFileDialog.Title = "Select Video File";
+        var openFileDialog = new Microsoft.Win32.OpenFileDialog
+        {
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            Filter = "Video File (*.mp4;*.avi;*.mkv)|*.mp4;*.avi;*.mkv|all files (*.*)|*.*",
+            Title = "Select Video Files",
+            Multiselect = true
+        };
 
         if (openFileDialog.ShowDialog() == true)
         {
-            txtVideoPath.Text = openFileDialog.FileName;
+            AddUploadedVideos(openFileDialog.FileNames, selectLast: true);
         }
     }
 
-    private async void CreateReport_Click(object sender, RoutedEventArgs e)
+    void Videos_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        await CreateOutputAsync(presentation: false);
+        if (!uiReady || selectingVideo)
+        {
+            return;
+        }
+
+        if (lstVideos.SelectedItem is UploadedVideo video)
+        {
+            LoadSourceVideo(video.Path);
+        }
     }
 
-    private async void CreatePpt_Click(object sender, RoutedEventArgs e)
+    void RemoveVideo_Click(object sender, RoutedEventArgs e)
     {
-        await CreateOutputAsync(presentation: true);
+        if (sender is not FrameworkElement { Tag: UploadedVideo video })
+        {
+            return;
+        }
+
+        var wasSelected = ReferenceEquals(lstVideos.SelectedItem, video)
+            || string.Equals(sourceVideoPath, video.Path, StringComparison.OrdinalIgnoreCase);
+        uploadedVideos.Remove(video);
+        RefreshVideoListPanel();
+
+        if (!wasSelected)
+        {
+            return;
+        }
+
+        if (uploadedVideos.Count > 0)
+        {
+            SelectUploadedVideo(uploadedVideos[^1]);
+            return;
+        }
+
+        selectingVideo = true;
+        lstVideos.SelectedItem = null;
+        selectingVideo = false;
+        LoadSourceVideo("");
+        ShowStatus("Upload a video to begin.");
+    }
+
+    void AddUploadedVideos(IEnumerable<string> paths, bool selectLast)
+    {
+        UploadedVideo? lastAdded = null;
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                continue;
+            }
+
+            var fullPath = Path.GetFullPath(path);
+            var existing = uploadedVideos.FirstOrDefault(item =>
+                string.Equals(item.Path, fullPath, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                lastAdded = existing;
+                continue;
+            }
+
+            lastAdded = new UploadedVideo(fullPath);
+            uploadedVideos.Add(lastAdded);
+        }
+
+        RefreshVideoListPanel();
+        if (selectLast && lastAdded is not null)
+        {
+            SelectUploadedVideo(lastAdded);
+        }
+    }
+
+    void SelectUploadedVideo(UploadedVideo video)
+    {
+        selectingVideo = true;
+        lstVideos.SelectedItem = video;
+        selectingVideo = false;
+        lstVideos.ScrollIntoView(video);
+        LoadSourceVideo(video.Path);
+    }
+
+    void RefreshVideoListPanel()
+    {
+        var hasVideos = uploadedVideos.Count > 0;
+        txtVideoListEmpty.Visibility = hasVideos ? Visibility.Collapsed : Visibility.Visible;
+        lstVideos.Visibility = hasVideos ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void GoText_Click(object sender, RoutedEventArgs e) => ShowPage(AppPage.Text);
+
+    private void GoVideo_Click(object sender, RoutedEventArgs e) => ShowPage(AppPage.Video);
+
+    private void Back_Click(object sender, RoutedEventArgs e) => ShowPage(AppPage.Home);
+
+    private async void CreateReport_Click(object sender, RoutedEventArgs e)
+    {
+        await CreateOutputAsync();
     }
 
     private async void PlanClips_Click(object sender, RoutedEventArgs e)
     {
-        const string title = "Edit Clips";
-        var videoPath = txtVideoPath.Text.Trim();
-        if (!File.Exists(videoPath))
+        const string title = "Prepare Edit";
+        var paths = OrderedUploadPaths();
+        if (paths.Count == 0)
         {
-            MessageBox.Show(this, "Select a video file first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Upload video files first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
+        var language = SelectedVideoLanguage();
+        SetBusy(true);
+        ShowStatus(paths.Count == 1
+            ? "Preparing edit: core scenes, captions, then cut plan..."
+            : "Preparing " + paths.Count + " videos: core scenes, captions, then cut plan...");
+        try
+        {
+            var analyses = new List<(string SourcePath, string WorkDirectory, string Ffmpeg, IReadOnlyList<TranscriptLine> Lines, IReadOnlyList<TranscriptScene> Scenes, VideoProbe Probe, double Duration)>();
+            for (var index = 0; index < paths.Count; index++)
+            {
+                var sourcePath = paths[index];
+                var workDirectory = Path.Combine(
+                    Path.GetDirectoryName(sourcePath)!,
+                    Path.GetFileNameWithoutExtension(sourcePath) + "_edit_media");
+                Directory.CreateDirectory(workDirectory);
+                ShowStatus("Transcribing video " + (index + 1) + " of " + paths.Count + "...");
+                var prepared = await LoadSpeechAsync(sourcePath, workDirectory, title);
+                if (prepared is null)
+                {
+                    return;
+                }
+
+                ShowStatus("Planning scenes for video " + (index + 1) + " of " + paths.Count + "...");
+                var scenes = await SceneParagraphPlanner.PlanForEditingAsync(
+                    prepared.Value.Ffmpeg,
+                    sourcePath,
+                    prepared.Value.Lines,
+                    prepared.Value.Log,
+                    CancellationToken.None);
+                var probe = await FfmpegExtractor.ProbeAsync(prepared.Value.Ffmpeg, sourcePath);
+                var duration = probe.DurationSeconds;
+                if (duration <= 0 && prepared.Value.Lines.Count > 0)
+                {
+                    duration = prepared.Value.Lines.Max(line => line.End.TotalSeconds) + 0.25;
+                }
+
+                analyses.Add((sourcePath, workDirectory, prepared.Value.Ffmpeg, prepared.Value.Lines, scenes, probe, duration));
+            }
+
+            var overallContext = MultiVideoContext.BuildOverallContext(
+                analyses.Select(item => (Path.GetFileName(item.SourcePath), item.Lines)).ToList());
+            var jobs = new List<VideoEditJob>();
+            for (var index = 0; index < analyses.Count; index++)
+            {
+                var item = analyses[index];
+                ShowStatus("Marking core KEEP scenes for video " + (index + 1) + " of " + analyses.Count + "...");
+                var planPath = Path.Combine(item.WorkDirectory, "keep_plan.json");
+                var plan = await SceneKeepPlanner.PlanAsync(
+                    item.Scenes,
+                    item.Duration,
+                    ShowStatus,
+                    CancellationToken.None,
+                    planPath,
+                    item.Ffmpeg,
+                    item.SourcePath,
+                    item.WorkDirectory,
+                    overallContext);
+                if (plan.Scenes.Count == 0)
+                {
+                    MessageBox.Show(
+                        this,
+                        "No scenes were found for editing in:\n" + item.SourcePath,
+                        title,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (plan.Keeps.Count == 0)
+                {
+                    MessageBox.Show(
+                        this,
+                        "No keep ranges were selected for:\n" + item.SourcePath,
+                        title,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                var keepScenes = plan.Scenes.Where(scene => scene.Keep).ToList();
+                ShowStatus("Writing captions for video " + (index + 1) + " of " + analyses.Count + "...");
+                var captions = await CaptionWriter.WriteAsync(
+                    keepScenes,
+                    language,
+                    ShowStatus,
+                    CancellationToken.None,
+                    overallContext);
+                if (captions.Count == 0)
+                {
+                    MessageBox.Show(
+                        this,
+                        "No captions were written for:\n" + item.SourcePath,
+                        title,
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                var subtitledPath = Path.Combine(
+                    item.WorkDirectory,
+                    Path.GetFileNameWithoutExtension(item.SourcePath) + "_subtitled.mp4");
+                var assPath = Path.Combine(
+                    item.WorkDirectory,
+                    Path.GetFileNameWithoutExtension(item.SourcePath) + "_subtitled.ass");
+                ShowStatus("Burning written captions for video " + (index + 1) + " of " + analyses.Count + "...");
+                var burned = await SceneSubtitler.BurnCaptionsAsync(
+                    item.Ffmpeg,
+                    item.SourcePath,
+                    captions,
+                    subtitledPath,
+                    assPath,
+                    ShowStatus,
+                    CancellationToken.None,
+                    item.Duration,
+                    item.Probe.Width,
+                    item.Probe.Height);
+                if (!burned.Success)
+                {
+                    MessageBox.Show(this, burned.Error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                jobs.Add(new VideoEditJob(
+                    subtitledPath,
+                    item.WorkDirectory,
+                    plan,
+                    item.Probe.HasAudio,
+                    item.SourcePath));
+            }
+
+            editJobs = jobs;
+            editedVideoPath = null;
+            mediaDirectory = jobs[0].WorkDirectory;
+            ApplyEditJob(jobs[0], showHint: true);
+            confirmBar.Visibility = Visibility.Visible;
+            var keepSeconds = jobs.Sum(job => job.Plan.KeepSeconds);
+            var totalSeconds = jobs.Sum(job => job.Plan.DurationSeconds);
+            ShowStatus(jobs.Count == 1
+                ? "Core captions ready (" + language + "). "
+                    + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(keepSeconds))
+                    + " will be kept from "
+                    + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(totalSeconds))
+                    + ". Review DROP ranges, then Confirm Cut."
+                : "Core captions ready on " + jobs.Count + " videos (" + language + "). "
+                    + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(keepSeconds))
+                    + " will be kept from "
+                    + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(totalSeconds))
+                    + ". Review DROP ranges, then Confirm Cut.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void ConfirmEdit_Click(object sender, RoutedEventArgs e)
+    {
+        const string title = "Confirm Cut";
+        var jobs = editJobs;
+        if (jobs is null || jobs.Count == 0)
+        {
+            MessageBox.Show(this, "Run Prepare Edit first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (jobs.Any(job => job.Plan.Keeps.Count == 0))
+        {
+            MessageBox.Show(this, "No keep ranges were selected for cutting.", title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var firstSource = string.IsNullOrWhiteSpace(jobs[0].SourcePath) ? jobs[0].VideoPath : jobs[0].SourcePath;
         var saveDialog = new Microsoft.Win32.SaveFileDialog
         {
             Title = "Save edited video",
             Filter = "MP4 video (*.mp4)|*.mp4",
-            FileName = Path.GetFileNameWithoutExtension(videoPath) + "_edited.mp4",
+            FileName = (jobs.Count == 1
+                ? Path.GetFileNameWithoutExtension(firstSource)
+                : Path.GetFileNameWithoutExtension(firstSource) + "_sequence") + "_edited.mp4",
             DefaultExt = ".mp4",
-            AddExtension = true
+            AddExtension = true,
+            InitialDirectory = Path.GetDirectoryName(firstSource)
         };
         if (saveDialog.ShowDialog(this) != true)
         {
             return;
         }
 
-        if (string.Equals(
-            Path.GetFullPath(videoPath),
-            Path.GetFullPath(saveDialog.FileName),
-            StringComparison.OrdinalIgnoreCase))
+        foreach (var job in jobs)
         {
-            MessageBox.Show(this, "Choose a different file from the original video.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+            var saveFull = Path.GetFullPath(saveDialog.FileName);
+            if (string.Equals(Path.GetFullPath(job.VideoPath), saveFull, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(job.SourcePath)
+                    && string.Equals(Path.GetFullPath(job.SourcePath), saveFull, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(this, "Choose a different file from the source or subtitled videos.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+        }
+
+        var ffmpeg = FfmpegExtractor.FindExecutable();
+        if (ffmpeg is null)
+        {
+            MessageBox.Show(this, "ffmpeg.exe was not found next to the application.", title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        SetBusy(true);
+        ShowStatus("Cutting keep clips...");
+        try
+        {
+            var cutPaths = new List<string>();
+            var tempDirectory = Path.Combine(
+                Path.GetDirectoryName(saveDialog.FileName)!,
+                Path.GetFileNameWithoutExtension(saveDialog.FileName) + "_parts");
+            Directory.CreateDirectory(tempDirectory);
+            for (var index = 0; index < jobs.Count; index++)
+            {
+                var job = jobs[index];
+                var partPath = jobs.Count == 1
+                    ? saveDialog.FileName
+                    : Path.Combine(tempDirectory, "part_" + index.ToString("00") + ".mp4");
+                ShowStatus("Cutting video " + (index + 1) + " of " + jobs.Count + "...");
+                var cut = await FfmpegExtractor.CutKeepRangesAsync(
+                    ffmpeg,
+                    job.VideoPath,
+                    job.Plan.Keeps,
+                    partPath,
+                    job.HasAudio,
+                    job.Plan.KeepSeconds,
+                    ShowStatus);
+                if (!cut.Success)
+                {
+                    MessageBox.Show(this, cut.Error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                cutPaths.Add(partPath);
+            }
+
+            if (cutPaths.Count > 1)
+            {
+                var joined = await FfmpegExtractor.ConcatVideosAsync(
+                    ffmpeg,
+                    cutPaths,
+                    saveDialog.FileName,
+                    ShowStatus);
+                if (!joined.Success)
+                {
+                    MessageBox.Show(this, joined.Error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+
+            editedVideoPath = saveDialog.FileName;
+            sourceVideoPath = saveDialog.FileName;
+            editJobs = null;
+            keepPlan = null;
+            ClearDropTrack();
+            btnConfirmEdit.IsEnabled = false;
+            confirmBar.Visibility = Visibility.Collapsed;
+            txtVideoHint.Text = jobs.Count > 1
+                ? "Edited sequence ready. Written captions stay on KEEP scenes; DROP ranges were removed per video, then joined in list order."
+                : "Edited video ready. Written captions stay on KEEP scenes; DROP ranges were removed.";
+            PlaySourcePath(editedVideoPath);
+            ShowStatus("Saved edited video. " + editedVideoPath);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    async Task CreateOutputAsync()
+    {
+        const string title = "Create Text";
+        var paths = OrderedUploadPaths();
+        if (paths.Count == 0)
+        {
+            MessageBox.Show(this, "Upload video files first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var saveDialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save text",
+            Filter = "Word document (*.docx)|*.docx",
+            FileName = (paths.Count == 1
+                ? Path.GetFileNameWithoutExtension(paths[0])
+                : Path.GetFileNameWithoutExtension(paths[0]) + "_sequence") + ".docx",
+            DefaultExt = ".docx",
+            AddExtension = true
+        };
+
+        if (saveDialog.ShowDialog(this) != true)
+        {
             return;
         }
 
@@ -138,73 +555,75 @@ public partial class MainWindow : Window
             Path.GetDirectoryName(saveDialog.FileName)!,
             Path.GetFileNameWithoutExtension(saveDialog.FileName) + "_media");
         SetBusy(true);
-        ClearPreview("Editing keep clips...");
+        ClearDocumentPreview("Creating text...");
         try
         {
-            var prepared = await LoadSpeechAsync(videoPath, mediaDirectory, title);
-            if (prepared is null)
+            var coverSources = new List<SceneCoverSource>();
+            var contextParts = new List<(string FileName, IReadOnlyList<TranscriptLine> Lines)>();
+            string? ffmpeg = null;
+            Action<string> log = ShowStatus;
+
+            for (var index = 0; index < paths.Count; index++)
             {
+                var videoPath = paths[index];
+                var videoMedia = Path.Combine(mediaDirectory, "video_" + index.ToString("00"));
+                ShowStatus("Analyzing video " + (index + 1) + " of " + paths.Count + "...");
+                var prepared = await LoadSpeechAsync(videoPath, videoMedia, title);
+                if (prepared is null)
+                {
+                    return;
+                }
+
+                ffmpeg = prepared.Value.Ffmpeg;
+                log = prepared.Value.Log;
+                contextParts.Add((Path.GetFileName(videoPath), prepared.Value.Lines));
+                var scenes = await SceneParagraphPlanner.PlanAsync(
+                    prepared.Value.Ffmpeg,
+                    videoPath,
+                    prepared.Value.Lines,
+                    prepared.Value.Log,
+                    CancellationToken.None);
+                foreach (var scene in scenes)
+                {
+                    coverSources.Add(new SceneCoverSource(videoPath, scene));
+                }
+            }
+
+            if (ffmpeg is null || coverSources.Count == 0)
+            {
+                MessageBox.Show(this, "No scenes were found for writing.", title, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
-            var ffmpeg = prepared.Value.Ffmpeg;
-            var lines = prepared.Value.Lines;
-            var log = prepared.Value.Log;
-            var scenes = await SceneParagraphPlanner.PlanForEditingAsync(
-                ffmpeg,
-                videoPath,
-                lines,
-                log,
-                CancellationToken.None);
-            var probe = await FfmpegExtractor.ProbeAsync(ffmpeg, videoPath);
-            var duration = probe.DurationSeconds;
-            if (duration <= 0 && lines.Count > 0)
-            {
-                duration = lines.Max(line => line.End.TotalSeconds) + 0.25;
-            }
-
-            var planPath = Path.Combine(mediaDirectory, "keep_plan.json");
-            var plan = await SceneKeepPlanner.PlanAsync(
-                scenes,
-                duration,
+            var overallContext = MultiVideoContext.BuildOverallContext(contextParts);
+            var scenesInOrder = coverSources.Select(item => item.Scene).ToList();
+            log("Transcript ready. Writing the text from automatic paragraphs...");
+            var language = SelectedTextLanguage();
+            var template = SelectedTemplate();
+            var written = await ReportWriter.WriteAsync(
+                scenesInOrder,
+                language,
                 log,
                 CancellationToken.None,
-                planPath);
-            if (plan.Keeps.Count == 0)
+                overallContext);
+            if (written.Sections.Count == 0 || written.Sections.All(section => section.Body.Length == 0 && section.Title.Length == 0))
             {
-                MessageBox.Show(this, "No keep ranges were selected for cutting.", title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, "The report model did not return any text.\nSee:\n" + Path.Combine(mediaDirectory, "progress.log"), title, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
-            var cut = await FfmpegExtractor.CutKeepRangesAsync(
-                ffmpeg,
-                videoPath,
-                plan.Keeps,
-                saveDialog.FileName,
-                probe.HasAudio,
-                plan.KeepSeconds,
-                log);
-            if (!cut.Success)
-            {
-                MessageBox.Show(this, cut.Error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            log("Capturing preview frames for keep scenes...");
-            var covers = await CaptureSceneCoversAsync(
-                ffmpeg,
-                videoPath,
-                mediaDirectory,
-                scenes,
-                log);
-            sourceVideoPath = videoPath;
+            log("Text ready. Capturing a frame for each paragraph...");
+            var images = await CaptureSceneCoversAsync(ffmpeg, mediaDirectory, coverSources, log);
+            ReportDocx.Create(saveDialog.FileName, images, written.Sections, template);
+            reportPath = saveDialog.FileName;
             this.mediaDirectory = mediaDirectory;
-            ShowKeepPlan(plan, planPath, saveDialog.FileName, covers, edited: true);
-            ShowStatus("Saved edited video. "
-                + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(plan.KeepSeconds))
-                + " from "
-                + SceneKeepPlanner.Clock(TimeSpan.FromSeconds(plan.DurationSeconds))
-                + ". "
+            sourceVideoPath = paths[0];
+            ShowDocument(saveDialog.FileName);
+            var imageCount = images.Count(path => !string.IsNullOrWhiteSpace(path));
+            ShowStatus((imageCount == 0
+                ? "Saved without an image. "
+                : "Saved with " + imageCount + (imageCount == 1 ? " image. " : " images. "))
+                + (paths.Count > 1 ? paths.Count + " videos merged in list order. " : "")
                 + saveDialog.FileName);
         }
         catch (Exception ex)
@@ -217,170 +636,162 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Subtitles_Click(object sender, RoutedEventArgs e)
+    IReadOnlyList<string> OrderedUploadPaths()
     {
-        const string title = "Add Subtitles";
-        var videoPath = txtVideoPath.Text.Trim();
-        if (!File.Exists(videoPath))
+        var paths = uploadedVideos
+            .Select(item => item.Path)
+            .Where(File.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (paths.Count > 0)
         {
-            MessageBox.Show(this, "Select a video file first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            return paths;
         }
 
-        var saveDialog = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Save subtitled video",
-            Filter = "MP4 video (*.mp4)|*.mp4",
-            FileName = Path.GetFileNameWithoutExtension(videoPath) + "_subtitled.mp4",
-            DefaultExt = ".mp4",
-            AddExtension = true
-        };
-        if (saveDialog.ShowDialog(this) != true)
-        {
-            return;
-        }
+        var selected = SelectedVideoPath();
+        return selected is null ? [] : [selected];
+    }
 
-        if (string.Equals(
-            Path.GetFullPath(videoPath),
-            Path.GetFullPath(saveDialog.FileName),
-            StringComparison.OrdinalIgnoreCase))
+    void ApplyEditJob(VideoEditJob job, bool showHint)
+    {
+        keepPlan = job.Plan;
+        keepPlanHasAudio = job.HasAudio;
+        sourceVideoPath = job.VideoPath;
+        mediaDirectory = job.WorkDirectory;
+        PlaySourcePath(job.VideoPath);
+        videoPanel.Visibility = Visibility.Visible;
+        SetPlaceholderVisible(false);
+        DrawDropTrack();
+        btnConfirmEdit.IsEnabled = CanConfirmEdit();
+        if (showHint)
         {
-            MessageBox.Show(this, "Choose a different file from the original video.", title, MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        var mediaDirectory = Path.Combine(
-            Path.GetDirectoryName(saveDialog.FileName)!,
-            Path.GetFileNameWithoutExtension(saveDialog.FileName) + "_media");
-        SetBusy(true);
-        ClearPreview("Adding subtitles...");
-        try
-        {
-            var prepared = await LoadSpeechAsync(videoPath, mediaDirectory, title);
-            if (prepared is null)
-            {
-                return;
-            }
-
-            prepared.Value.Log("Transcript ready. Placing subtitles on each scene...");
-            var assPath = Path.ChangeExtension(saveDialog.FileName, ".ass");
-            var burned = await SceneSubtitler.BurnAsync(
-                prepared.Value.Ffmpeg,
-                videoPath,
-                prepared.Value.Lines,
-                saveDialog.FileName,
-                assPath,
-                prepared.Value.Log,
-                CancellationToken.None);
-            if (!burned.Success)
-            {
-                MessageBox.Show(this, burned.Error, title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-
-            ShowScenes(burned.Scenes, saveDialog.FileName, assPath);
-            ShowStatus("Saved subtitled video. " + saveDialog.FileName);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-        finally
-        {
-            SetBusy(false);
+            txtVideoHint.Text = editJobs is { Count: > 1 }
+                ? "Written captions are on KEEP scenes. Gray DROP ranges will be removed per video on Confirm, then joined in list order."
+                : "Written captions are on KEEP scenes. Gray DROP ranges will be removed when you Confirm Cut.";
         }
     }
 
-    async Task CreateOutputAsync(bool presentation)
+    bool CanConfirmEdit()
+        => editJobs is { Count: > 0 }
+            && editedVideoPath is null
+            && editJobs.All(job => job.Plan.Keeps.Count > 0)
+            && (editJobs.Count > 1 || editJobs.Any(job => job.Plan.Scenes.Any(scene => !scene.Keep)));
+
+    VideoEditJob? FindEditJob(string path)
     {
-        var title = presentation ? "Create PPT" : "Create Report";
-        var videoPath = txtVideoPath.Text.Trim();
-        if (!System.IO.File.Exists(videoPath))
+        if (editJobs is null || string.IsNullOrWhiteSpace(path))
         {
-            MessageBox.Show(this, "Select a video file first.", title, MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            return null;
         }
 
-        var saveDialog = new Microsoft.Win32.SaveFileDialog
+        var fullPath = Path.GetFullPath(path);
+        foreach (var job in editJobs)
         {
-            Title = presentation ? "Save presentation" : "Save report",
-            Filter = presentation ? "PowerPoint presentation (*.pptx)|*.pptx" : "Word document (*.docx)|*.docx",
-            FileName = System.IO.Path.GetFileNameWithoutExtension(videoPath) + (presentation ? ".pptx" : ".docx"),
-            DefaultExt = presentation ? ".pptx" : ".docx",
-            AddExtension = true
-        };
-
-        if (saveDialog.ShowDialog(this) != true)
-        {
-            return;
+            if (string.Equals(job.VideoPath, fullPath, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(job.SourcePath)
+                    && string.Equals(Path.GetFullPath(job.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                return job;
+            }
         }
 
-        var mediaDirectory = Path.Combine(
-            Path.GetDirectoryName(saveDialog.FileName)!,
-            Path.GetFileNameWithoutExtension(saveDialog.FileName) + "_media");
-        SetBusy(true);
-        ClearPreview();
-        try
+        return null;
+    }
+
+    string? SelectedVideoPath()
+    {
+        if (!string.IsNullOrWhiteSpace(sourceVideoPath) && File.Exists(sourceVideoPath))
         {
-            var prepared = await LoadSpeechAsync(videoPath, mediaDirectory, title);
-            if (prepared is null)
-            {
-                return;
-            }
+            return sourceVideoPath;
+        }
 
-            var ffmpeg = prepared.Value.Ffmpeg;
-            var lines = prepared.Value.Lines;
-            var log = prepared.Value.Log;
-            var scenes = await SceneParagraphPlanner.PlanAsync(
-                ffmpeg,
-                videoPath,
-                lines,
-                log,
-                CancellationToken.None);
-            log(presentation ? "Transcript ready. Writing the presentation..." : "Transcript ready. Writing the report...");
-            var language = (cboLanguage.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "English";
-            var template = SelectedTemplate();
-            var written = await ReportWriter.WriteAsync(scenes, language, log, CancellationToken.None);
-            if (written.Sections.Count == 0 || written.Sections.All(section => section.Body.Length == 0 && section.Title.Length == 0))
-            {
-                MessageBox.Show(this, "The report model did not return any text.\nSee:\n" + Path.Combine(mediaDirectory, "progress.log"), title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
+        if (lstVideos.SelectedItem is UploadedVideo selected && File.Exists(selected.Path))
+        {
+            return selected.Path;
+        }
 
-            if (presentation)
+        return uploadedVideos.Select(item => item.Path).FirstOrDefault(File.Exists);
+    }
+
+    void ShowPage(AppPage page)
+    {
+        currentPage = page;
+        homePage.Visibility = page == AppPage.Home ? Visibility.Visible : Visibility.Collapsed;
+        textPage.Visibility = page == AppPage.Text ? Visibility.Visible : Visibility.Collapsed;
+        videoPage.Visibility = page == AppPage.Video ? Visibility.Visible : Visibility.Collapsed;
+
+        if (page == AppPage.Home)
+        {
+            confirmBar.Visibility = Visibility.Collapsed;
+            previewScroll.Visibility = Visibility.Collapsed;
+            rewritePanel.Visibility = Visibility.Collapsed;
+            if (!string.IsNullOrWhiteSpace(sourceVideoPath) && File.Exists(sourceVideoPath))
             {
-                log("Presentation ready. Choosing one frame...");
-                var image = await ChooseCoverAsync(ffmpeg, videoPath, prepared.Value.AudioPath, mediaDirectory, written.Summary, log);
-                ReportPptx.Create(saveDialog.FileName, image, written.Summary);
-                ShowPresentation(saveDialog.FileName);
-                ShowStatus((image is null
-                    ? "Saved without an image. "
-                    : "Saved with one image. ") + saveDialog.FileName);
+                PlaySourcePath(sourceVideoPath);
+                videoPanel.Visibility = Visibility.Visible;
+                SetPlaceholderVisible(false);
+                txtVideoHint.Text = "";
             }
             else
             {
-                log("Report ready. Capturing a frame for each scene...");
-                var images = await CaptureSceneCoversAsync(ffmpeg, videoPath, mediaDirectory, scenes, log);
-                ReportDocx.Create(saveDialog.FileName, images, written.Sections, template);
-                reportPath = saveDialog.FileName;
-                ShowDocument(saveDialog.FileName);
-                var imageCount = images.Count(path => !string.IsNullOrWhiteSpace(path));
-                ShowStatus((imageCount == 0
-                    ? "Saved without an image. "
-                    : "Saved with " + imageCount + (imageCount == 1 ? " image. " : " images. ")) + saveDialog.FileName);
+                videoPanel.Visibility = Visibility.Collapsed;
+                SetPlaceholderVisible(true);
+                txtPlaceholder.Text = "Upload a video to preview it here.";
             }
 
-            sourceVideoPath = videoPath;
-            this.mediaDirectory = mediaDirectory;
+            ShowStatus("Choose Text or Video.");
+            return;
         }
-        catch (Exception ex)
+
+        if (page == AppPage.Text)
         {
-            MessageBox.Show(this, ex.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            confirmBar.Visibility = Visibility.Collapsed;
+            videoPanel.Visibility = Visibility.Collapsed;
+            ClearDropTrack();
+            if (previewScroll.Visibility != Visibility.Visible)
+            {
+                SetPlaceholderVisible(true);
+                txtPlaceholder.Text = "Create Text to preview the document here.";
+            }
+
+            ShowStatus("Choose a template, then Create Text.");
+            return;
         }
-        finally
+
+        // Video page
+        previewScroll.Visibility = Visibility.Collapsed;
+        rewritePanel.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(false);
+        var playback = !string.IsNullOrWhiteSpace(editedVideoPath) && File.Exists(editedVideoPath)
+            ? editedVideoPath
+            : SelectedVideoPath();
+        if (!string.IsNullOrWhiteSpace(playback) && File.Exists(playback))
         {
-            SetBusy(false);
+            PlaySourcePath(playback);
+            videoPanel.Visibility = Visibility.Visible;
         }
+
+        confirmBar.Visibility = editJobs is { Count: > 0 } && editedVideoPath is null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        btnConfirmEdit.IsEnabled = CanConfirmEdit();
+        if (editJobs is { Count: > 0 } && editedVideoPath is null)
+        {
+            var job = FindEditJob(playback ?? "") ?? editJobs[0];
+            ApplyEditJob(job, showHint: true);
+        }
+        else if (editedVideoPath is not null)
+        {
+            ClearDropTrack();
+            txtVideoHint.Text = "Edited video ready. Subtitles were burned before the cut.";
+        }
+        else
+        {
+            ClearDropTrack();
+            txtVideoHint.Text = "Prepare Edit finds core scenes, writes captions in the selected language, then waits for Confirm Cut.";
+        }
+
+        ShowStatus("Choose language, Prepare Edit, review DROP ranges, then Confirm Cut.");
     }
 
     async Task<PreparedSpeech?> LoadSpeechAsync(string videoPath, string mediaDirectory, string title)
@@ -433,10 +844,355 @@ public partial class MainWindow : Window
     void SetBusy(bool busy)
     {
         var enabled = !busy;
-        btnCreateReport.IsEnabled = enabled;
-        btnCreatePpt.IsEnabled = enabled;
-        btnSubtitles.IsEnabled = enabled;
+        btnCreateText.IsEnabled = enabled;
         btnPlanClips.IsEnabled = enabled;
+        btnConfirmEdit.IsEnabled = enabled && CanConfirmEdit();
+        btnGoText.IsEnabled = enabled && HasUploadedVideo();
+        btnGoVideo.IsEnabled = enabled && HasUploadedVideo();
+        btnBackText.IsEnabled = enabled;
+        btnBackVideo.IsEnabled = enabled;
+    }
+
+    bool HasUploadedVideo()
+        => SelectedVideoPath() is not null;
+
+    void LoadSourceVideo(string path)
+    {
+        if (!uiReady || sourcePlayer is null || videoPanel is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            StopSourcePlayer();
+            sourceVideoPath = null;
+            editedVideoPath = null;
+            keepPlan = null;
+            editJobs = null;
+            ClearDropTrack();
+            btnGoText.IsEnabled = false;
+            btnGoVideo.IsEnabled = false;
+            videoPanel.Visibility = Visibility.Collapsed;
+            confirmBar.Visibility = Visibility.Collapsed;
+            if (currentPage == AppPage.Home && previewScroll.Visibility != Visibility.Visible)
+            {
+                SetPlaceholderVisible(true);
+                txtPlaceholder.Text = "Upload a video to preview it here.";
+            }
+
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        var existingJob = FindEditJob(fullPath);
+        var pathChanged = existingJob is null
+            ? !string.Equals(sourceVideoPath, fullPath, StringComparison.OrdinalIgnoreCase)
+            : !string.Equals(sourceVideoPath, existingJob.Value.VideoPath, StringComparison.OrdinalIgnoreCase);
+        if (pathChanged)
+        {
+            editedVideoPath = null;
+            if (existingJob is not null)
+            {
+                ApplyEditJob(existingJob.Value, showHint: currentPage == AppPage.Video);
+                confirmBar.Visibility = Visibility.Visible;
+                btnGoText.IsEnabled = true;
+                btnGoVideo.IsEnabled = true;
+                if (currentPage is AppPage.Home or AppPage.Video)
+                {
+                    ShowStatus("Video ready. Choose Text or Video.");
+                }
+
+                return;
+            }
+
+            keepPlan = null;
+            ClearDropTrack();
+            if (editJobs is null)
+            {
+                confirmBar.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        sourceVideoPath = fullPath;
+        btnGoText.IsEnabled = true;
+        btnGoVideo.IsEnabled = true;
+
+        if (currentPage is AppPage.Home or AppPage.Video)
+        {
+            PlaySourcePath(fullPath);
+            videoPanel.Visibility = Visibility.Visible;
+            SetPlaceholderVisible(false);
+            if (string.IsNullOrWhiteSpace(txtVideoHint.Text))
+            {
+                txtVideoHint.Text = currentPage == AppPage.Video
+                    ? "Prepare Edit finds core scenes, writes captions in the selected language, then waits for Confirm Cut."
+                    : "";
+            }
+
+            ShowStatus("Video ready. Choose Text or Video.");
+        }
+    }
+
+    void PlaySourcePath(string path)
+    {
+        if (sourcePlayer is null || !File.Exists(path))
+        {
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        if (string.Equals(loadedSourcePath, fullPath, StringComparison.OrdinalIgnoreCase)
+            && sourcePlayer.Source is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            sourceIsPlaying = false;
+            sourceSeekDragging = false;
+            sourcePlayer.Stop();
+            sourcePlayer.Source = new Uri(fullPath);
+            loadedSourcePath = fullPath;
+            sourceSeek.Value = 0;
+            sourceSeek.Maximum = 1;
+            btnSourcePlay.Content = "Play";
+            txtSourceTime.Text = "00:00:00 / 00:00:00";
+            sourceTimer?.Start();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Video Preview", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    void DrawDropTrack()
+    {
+        if (dropTrack is null || keepPlan is null)
+        {
+            return;
+        }
+
+        dropTrack.Children.Clear();
+        var plan = keepPlan.Value;
+        var width = dropTrack.ActualWidth;
+        if (width <= 1 || plan.DurationSeconds <= 0)
+        {
+            return;
+        }
+
+        var keepFill = new ShapeRectangle
+        {
+            Width = width,
+            Height = 10,
+            RadiusX = 2,
+            RadiusY = 2,
+            Fill = new SolidColorBrush(Color.FromRgb(0x2F, 0xCB, 0x8B))
+        };
+        dropTrack.Children.Add(keepFill);
+        Canvas.SetLeft(keepFill, 0);
+        Canvas.SetTop(keepFill, 0);
+
+        foreach (var scene in plan.Scenes.Where(scene => !scene.Keep))
+        {
+            var start = Math.Clamp(scene.Scene.Start.TotalSeconds / plan.DurationSeconds, 0, 1);
+            var end = Math.Clamp(scene.Scene.End.TotalSeconds / plan.DurationSeconds, 0, 1);
+            if (end <= start)
+            {
+                continue;
+            }
+
+            var rect = new ShapeRectangle
+            {
+                Width = Math.Max(2, (end - start) * width),
+                Height = 10,
+                RadiusX = 2,
+                RadiusY = 2,
+                Fill = new SolidColorBrush(Color.FromRgb(0x5B, 0x64, 0x75)),
+                ToolTip = "DROP  " + SceneKeepPlanner.Clock(scene.Scene.Start)
+                    + " - " + SceneKeepPlanner.Clock(scene.Scene.End)
+            };
+            Canvas.SetLeft(rect, start * width);
+            Canvas.SetTop(rect, 0);
+            dropTrack.Children.Add(rect);
+        }
+    }
+
+    void ClearDropTrack()
+    {
+        dropTrack?.Children.Clear();
+    }
+
+    void SetPlaceholderVisible(bool visible)
+    {
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (placeholderHost is not null)
+        {
+            placeholderHost.Visibility = visibility;
+        }
+
+        txtPlaceholder.Visibility = visibility;
+    }
+
+    void DropTrack_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (keepPlan is not null && editedVideoPath is null && currentPage == AppPage.Video)
+        {
+            DrawDropTrack();
+        }
+    }
+
+    void SourcePlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (sourcePlayer?.Source is null)
+        {
+            return;
+        }
+
+        if (sourceIsPlaying)
+        {
+            sourcePlayer.Pause();
+            sourceIsPlaying = false;
+            btnSourcePlay.Content = "Play";
+            return;
+        }
+
+        sourcePlayer.Play();
+        sourceIsPlaying = true;
+        btnSourcePlay.Content = "Pause";
+        sourceTimer?.Start();
+    }
+
+    void SourcePlayer_MediaOpened(object sender, RoutedEventArgs e)
+    {
+        if (sourcePlayer?.NaturalDuration.HasTimeSpan != true)
+        {
+            return;
+        }
+
+        var duration = sourcePlayer.NaturalDuration.TimeSpan;
+        sourceSeek.Maximum = Math.Max(0.1, duration.TotalSeconds);
+        UpdateSourceTimeLabel();
+        if (keepPlan is not null && editedVideoPath is null && currentPage == AppPage.Video)
+        {
+            DrawDropTrack();
+        }
+    }
+
+    void SourcePlayer_MediaEnded(object sender, RoutedEventArgs e)
+    {
+        sourceIsPlaying = false;
+        btnSourcePlay.Content = "Play";
+        sourcePlayer.Stop();
+        sourceSeek.Value = 0;
+        UpdateSourceTimeLabel();
+    }
+
+    void SourceSeek_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        sourceSeekDragging = true;
+    }
+
+    void SourceSeek_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!sourceSeekDragging)
+        {
+            return;
+        }
+
+        sourceSeekDragging = false;
+        SeekSource(sourceSeek.Value);
+    }
+
+    void SourceSeek_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!sourceSeekDragging)
+        {
+            return;
+        }
+
+        UpdateSourceTimeLabel(TimeSpan.FromSeconds(sourceSeek.Value));
+    }
+
+    void SeekSource(double seconds)
+    {
+        if (sourcePlayer?.Source is null)
+        {
+            return;
+        }
+
+        if (seconds < 0)
+        {
+            seconds = 0;
+        }
+
+        sourcePlayer.Position = TimeSpan.FromSeconds(seconds);
+        UpdateSourceTimeLabel();
+    }
+
+    void UpdateSourcePlayback()
+    {
+        if (sourceSeekDragging || sourcePlayer?.Source is null)
+        {
+            return;
+        }
+
+        if (sourceIsPlaying)
+        {
+            sourceSeek.Value = sourcePlayer.Position.TotalSeconds;
+        }
+
+        UpdateSourceTimeLabel();
+    }
+
+    void UpdateSourceTimeLabel(TimeSpan? position = null)
+    {
+        if (sourcePlayer is null || txtSourceTime is null)
+        {
+            return;
+        }
+
+        var current = position ?? sourcePlayer.Position;
+        var duration = sourcePlayer.NaturalDuration.HasTimeSpan
+            ? sourcePlayer.NaturalDuration.TimeSpan
+            : TimeSpan.Zero;
+        txtSourceTime.Text = SceneKeepPlanner.Clock(current) + " / " + SceneKeepPlanner.Clock(duration);
+    }
+
+    void StopSourcePlayer()
+    {
+        sourceIsPlaying = false;
+        sourceSeekDragging = false;
+        sourceTimer?.Stop();
+        loadedSourcePath = null;
+        if (sourcePlayer is not null)
+        {
+            try
+            {
+                sourcePlayer.Stop();
+                sourcePlayer.Source = null;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        if (btnSourcePlay is not null)
+        {
+            btnSourcePlay.Content = "Play";
+        }
+
+        if (txtSourceTime is not null)
+        {
+            txtSourceTime.Text = "00:00:00 / 00:00:00";
+        }
+
+        if (sourceSeek is not null)
+        {
+            sourceSeek.Value = 0;
+            sourceSeek.Maximum = 1;
+        }
     }
 
     void ShowKeepPlan(
@@ -570,7 +1326,7 @@ public partial class MainWindow : Window
             });
         }
 
-        txtPlaceholder.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(false);
         previewScroll.Visibility = Visibility.Visible;
         previewScroll.ScrollToTop();
         loadingDocument = false;
@@ -911,16 +1667,26 @@ public partial class MainWindow : Window
         IReadOnlyList<TranscriptScene> scenes,
         Action<string> log)
     {
+        var sources = scenes.Select(scene => new SceneCoverSource(videoPath, scene)).ToList();
+        return await CaptureSceneCoversAsync(ffmpeg, mediaDirectory, sources, log);
+    }
+
+    static async Task<IReadOnlyList<string?>> CaptureSceneCoversAsync(
+        string ffmpeg,
+        string mediaDirectory,
+        IReadOnlyList<SceneCoverSource> sources,
+        Action<string> log)
+    {
         var covers = new List<string?>();
-        for (var index = 0; index < scenes.Count; index++)
+        for (var index = 0; index < sources.Count; index++)
         {
-            log("Capturing cover " + (index + 1) + " of " + scenes.Count + "...");
+            log("Capturing cover " + (index + 1) + " of " + sources.Count + "...");
             try
             {
                 var cover = await FfmpegExtractor.CaptureCoverAsync(
                     ffmpeg,
-                    videoPath,
-                    scenes[index].MidSeconds,
+                    sources[index].VideoPath,
+                    sources[index].Scene.MidSeconds,
                     mediaDirectory,
                     index);
                 covers.Add(cover);
@@ -957,17 +1723,54 @@ public partial class MainWindow : Window
             : DocxTemplate.Article;
     }
 
-    void ClearPreview(string placeholder = "Creating the report...")
+    string SelectedTextLanguage()
+        => (cboLanguage.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "English";
+
+    string SelectedVideoLanguage()
+        => (cboVideoLanguage.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "English";
+
+    void Template_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!uiReady || imgTemplatePreview is null || txtTemplatePreviewHint is null)
+        {
+            return;
+        }
+
+        if (SelectedTemplate() == DocxTemplate.Card)
+        {
+            imgTemplatePreview.Source = LoadPackImage("Assets/template2-card.jpg");
+            txtTemplatePreviewHint.Text = "Card · image | title + body";
+        }
+        else
+        {
+            imgTemplatePreview.Source = LoadPackImage("Assets/template1-article.jpg");
+            txtTemplatePreviewHint.Text = "Article · title → image → body";
+        }
+    }
+
+    static ImageSource LoadPackImage(string relativePath)
+    {
+        var uri = new Uri("pack://application:,,,/" + relativePath.Replace('\\', '/'), UriKind.Absolute);
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.UriSource = uri;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
+    void ClearDocumentPreview(string placeholder = "Creating text...")
     {
         HideRewrite();
         StopPreviewPlayer();
         reportPath = null;
-        sourceVideoPath = null;
-        mediaDirectory = null;
         previewContent.Children.Clear();
         previewScroll.Visibility = Visibility.Collapsed;
-        txtPlaceholder.Visibility = Visibility.Visible;
+        videoPanel.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(true);
         txtPlaceholder.Text = placeholder;
+        ShowStatus(placeholder);
     }
 
     void ShowScenes(IReadOnlyList<SceneCue> scenes, string videoPath, string assPath)
@@ -1010,7 +1813,7 @@ public partial class MainWindow : Window
             });
         }
 
-        txtPlaceholder.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(false);
         previewScroll.Visibility = Visibility.Visible;
         previewScroll.ScrollToTop();
         loadingDocument = false;
@@ -1069,7 +1872,7 @@ public partial class MainWindow : Window
             });
         }
 
-        txtPlaceholder.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(false);
         previewScroll.Visibility = Visibility.Visible;
         previewScroll.ScrollToTop();
         loadingDocument = false;
@@ -1090,7 +1893,9 @@ public partial class MainWindow : Window
             ShowArticlePreview(view);
         }
 
-        txtPlaceholder.Visibility = Visibility.Collapsed;
+        videoPanel.Visibility = Visibility.Collapsed;
+        confirmBar.Visibility = Visibility.Collapsed;
+        SetPlaceholderVisible(false);
         previewScroll.Visibility = Visibility.Visible;
         if (scrollToTop)
         {

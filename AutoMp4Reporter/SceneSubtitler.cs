@@ -44,11 +44,70 @@ static class SceneSubtitler
             return new SubtitleBurn(false, "None of the scenes contained speech.", []);
         }
 
-        report(spoken.Count == 1
-            ? "Placing speech on 1 scene."
-            : $"Placing speech on {spoken.Count} scenes.");
-        var fontSize = Math.Clamp((int)Math.Round(probe.Height * 0.046), 28, 68);
-        var script = WriteScript(probe.Width, probe.Height, fontSize, spoken);
+        var captions = spoken
+            .Select((scene, index) => new SceneCue(
+                index + 1,
+                scene.Start,
+                scene.End,
+                string.Join(" ", scene.Lines.Select(line => line.Text))))
+            .ToList();
+        return await BurnCaptionsAsync(
+            ffmpegPath,
+            videoPath,
+            captions,
+            outputVideoPath,
+            assPath,
+            report,
+            cancellationToken,
+            duration,
+            probe.Width,
+            probe.Height);
+    }
+
+    public static async Task<SubtitleBurn> BurnCaptionsAsync(
+        string ffmpegPath,
+        string videoPath,
+        IReadOnlyList<SceneCue> captions,
+        string outputVideoPath,
+        string assPath,
+        Action<string> report,
+        CancellationToken cancellationToken,
+        double? knownDuration = null,
+        int knownWidth = 0,
+        int knownHeight = 0)
+    {
+        if (captions.Count == 0 || captions.All(cue => string.IsNullOrWhiteSpace(cue.Text)))
+        {
+            return new SubtitleBurn(false, "No captions were provided for burning.", []);
+        }
+
+        VideoProbe probe = default;
+        if (knownWidth <= 0 || knownHeight <= 0 || knownDuration is null or <= 0)
+        {
+            probe = await FfmpegExtractor.ProbeAsync(ffmpegPath, videoPath);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        var duration = knownDuration is > 0
+            ? knownDuration.Value
+            : probe.DurationSeconds;
+        if (duration <= 0)
+        {
+            duration = captions.Max(cue => cue.End.TotalSeconds) + 0.25;
+        }
+
+        if (duration <= 0)
+        {
+            return new SubtitleBurn(false, "The video duration could not be read.", []);
+        }
+
+        var width = knownWidth > 0 ? knownWidth : Math.Max(probe.Width, 1280);
+        var height = knownHeight > 0 ? knownHeight : Math.Max(probe.Height, 720);
+        report(captions.Count == 1
+            ? "Placing 1 written caption on a core scene."
+            : $"Placing {captions.Count} written captions on core scenes.");
+        var fontSize = Math.Clamp((int)Math.Round(height * 0.046), 28, 68);
+        var script = WriteCaptionScript(width, height, fontSize, captions);
         Directory.CreateDirectory(Path.GetDirectoryName(assPath)!);
         await File.WriteAllTextAsync(assPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), cancellationToken);
 
@@ -61,7 +120,7 @@ static class SceneSubtitler
             CopyFont(fontsDirectory);
             var tempAss = Path.Combine(tempDirectory, "captions.ass");
             await File.WriteAllTextAsync(tempAss, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), cancellationToken);
-            report("Burning subtitles into the video...");
+            report("Burning written captions into the video...");
             var burned = await FfmpegExtractor.BurnSubtitlesAsync(
                 ffmpegPath,
                 videoPath,
@@ -89,19 +148,7 @@ static class SceneSubtitler
             }
         }
 
-        var cues = new List<SceneCue>();
-        var number = 1;
-        foreach (var scene in spoken)
-        {
-            cues.Add(new SceneCue(
-                number,
-                scene.Start,
-                scene.End,
-                string.Join("\n", scene.Lines.Select(line => line.Text))));
-            number++;
-        }
-
-        return new SubtitleBurn(true, "", cues);
+        return new SubtitleBurn(true, "", captions);
     }
 
     static List<(TimeSpan Start, TimeSpan End, List<TranscriptLine> Lines)> Group(
@@ -168,20 +215,27 @@ static class SceneSubtitler
         return scenes;
     }
 
-    static string WriteScript(
+    static string WriteCaptionScript(
         int width,
         int height,
         int fontSize,
-        IReadOnlyList<(TimeSpan Start, TimeSpan End, List<TranscriptLine> Lines)> scenes)
+        IReadOnlyList<SceneCue> captions)
     {
         var marginV = Math.Max(24, (int)Math.Round(height * 0.055));
         var marginH = Math.Max(36, (int)Math.Round(width * 0.05));
-        var wideSample = string.Join(" ", scenes.SelectMany(scene => scene.Lines).Select(line => line.Text));
+        var wideSample = string.Join(" ", captions.Select(cue => cue.Text));
         var lineLimit = LineLimit(width, fontSize, WideText(wideSample));
         var events = new StringBuilder();
-        foreach (var scene in scenes)
+        foreach (var caption in captions)
         {
-            foreach (var cue in Dialogue(scene.Start, scene.End, scene.Lines, lineLimit))
+            var text = Clean(caption.Text);
+            if (text.Length == 0 || caption.End <= caption.Start)
+            {
+                continue;
+            }
+
+            var fakeLine = new TranscriptLine(caption.Start, caption.End, text, "");
+            foreach (var cue in Dialogue(caption.Start, caption.End, [fakeLine], lineLimit))
             {
                 events.Append("Dialogue: 0,");
                 events.Append(AssClock(cue.Start));
